@@ -13,6 +13,36 @@ keywords = ["flyout", "osd", "media", "volume", "egui"]
 categories = ["gui"]
 publish = false
 
+# The Debian package of the Linux build (`cargo deb -p flexflyout
+# --no-build`, run by release.yml after `cargo build --release`).
+[package.metadata.deb]
+name = "flexflyout"
+maintainer = "Akiva Miura <akiva.miura@gmail.com>"
+copyright = "2026, Akiva Miura"
+extended-description = """\
+FlexFlyout shows the current track (cover art, title, artist), playback \
+controls and the volume when the volume or the track changes, on KDE Plasma \
+and other Wayland desktops with layer-shell. Its size, position, monitor, \
+display time and opacity can be set in detail."""
+section = "sound"
+priority = "optional"
+# libc from the binary's own links; the rest is loaded at run time (the
+# flyout draws through Wayland, fonts are found through fontconfig).
+depends = "$auto, libwayland-client0, libxkbcommon0, libfontconfig1"
+# Graphics (wgpu uses Vulkan, or OpenGL ES through EGL) and opening links.
+# The volume needs a PulseAudio server (pipewire-pulse on most desktops).
+recommends = "libvulkan1 | libegl1, libwayland-egl1, xdg-utils"
+suggests = "pipewire-pulse | pulseaudio"
+assets = [
+    ["target/release/flexflyout", "usr/bin/", "755"],
+    ["../../packaging/linux/flexflyout.desktop", "usr/share/applications/", "644"],
+    ["assets/flexflyout.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["assets/flexflyout.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../README.md", "usr/share/doc/flexflyout/", "644"],
+    ["../../README.ja.md", "usr/share/doc/flexflyout/", "644"],
+    ["../../CHANGELOG.md", "usr/share/doc/flexflyout/", "644"],
+]
+
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }

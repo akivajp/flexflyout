@@ -1,10 +1,15 @@
 name: Package checks
 
 # Installs the published release the way users do (Scoop from the akivajp
-# bucket, and winget from the manifest in this commit) and runs it. Run by
-# hand, e.g. after a release.
+# bucket, winget from the manifest in this commit, and the release's .deb
+# files) and runs it. Run by hand, e.g. after a release.
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release whose .deb files to install (default: the latest)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -53,3 +58,30 @@ jobs:
           Start-Process $exe -ArgumentList "--version" -Wait -NoNewWindow -RedirectStandardOutput version.txt
           Get-Content version.txt
           if (-not (Get-Content version.txt)) { throw "no version" }
+
+  deb:
+    name: .deb (${{ matrix.image }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:22.04", runner: ubuntu-latest, arch: amd64 }
+          - { image: "debian:12", runner: ubuntu-latest, arch: amd64 }
+          - { image: "ubuntu:24.04", runner: ubuntu-24.04-arm, arch: arm64 }
+    steps:
+      - name: Download the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download ${{ inputs.tag }} --repo "$GITHUB_REPOSITORY" --pattern "*_${{ matrix.arch }}.deb" --dir pkg
+      - name: Install and run it
+        run: |
+          # apt resolves the dependencies; --version needs no display.
+          docker run --rm -v "$PWD/pkg:/pkg:ro" ${{ matrix.image }} bash -euc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq /pkg/*.deb > /dev/null
+            dpkg -s flexflyout | grep -E "^(Version|Depends|Recommends):"
+            flexflyout --version
+            ls /usr/share/applications/flexflyout.desktop /usr/share/icons/hicolor/256x256/apps/flexflyout.png
+          '

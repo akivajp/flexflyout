@@ -81,11 +81,17 @@ git clone https://github.com/akivajp/flexflyout.git
 cd flexflyout/packaging/aur/flexflyout-bin && makepkg -si
 ```
 
+Debian・Ubuntu とその派生（Kubuntu・KDE neon など）では、[Releases](https://github.com/akivajp/flexflyout/releases) のページから `flexflyout_<版>-1_amd64.deb`（ARM64 は `arm64`）を取り、メニュー項目付きで入れられます。
+
+```sh
+sudo apt install ./flexflyout_*_amd64.deb
+```
+
 ほかのディストリビューション（glibc 2.35 以降）では、[Releases](https://github.com/akivajp/flexflyout/releases) のページから `flexflyout-<版>-x86_64-unknown-linux-gnu.tar.gz`（ARM64 は `aarch64-unknown-linux-gnu`）を取り、`flexflyout` を `PATH` の通った場所に置きます。メニュー項目が要る場合は、`flexflyout.desktop` を `~/.local/share/applications` に、`flexflyout.png` を `~/.local/share/icons/hicolor/256x256/apps` に置いてください。
 
 メニューか `flexflyout` で起動します（動いているときにもう一度起動すると、設定ウィンドウが開きます）。タスクトレイのアイコン（KDE Plasma）のメニューとマウスを乗せたときの表示は Windows と同じで、自動起動は **ログイン時に開始** です。設定は `~/.config/flexflyout/config.toml`、ログは `~/.local/state/flexflyout/` にあります。Windows と同じく、KDE Plasma 自身の音量表示と重ならないように表示するか、動いている間だけ消すかを選べます（消えるのは音量の表示だけで、明るさなどの表示は残ります）。
 
-消すときは、**ログイン時に開始** を外し（または `~/.config/autostart/flexflyout.desktop` を消し）、パッケージを外す（`sudo pacman -R flexflyout-bin`）かファイルを消します。必要なら `~/.config/flexflyout` と `~/.local/state/flexflyout` も消してください。
+消すときは、**ログイン時に開始** を外し（または `~/.config/autostart/flexflyout.desktop` を消し）、パッケージを外す（`sudo pacman -R flexflyout-bin`・`sudo apt remove flexflyout`）かファイルを消します。必要なら `~/.config/flexflyout` と `~/.local/state/flexflyout` も消してください。
 
 ## 仕組み
 

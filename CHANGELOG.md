@@ -7,6 +7,10 @@ include breaking changes).
 
 ## [Unreleased]
 
+### Added
+- Debian packages for Linux (`flexflyout_<version>-1_amd64.deb` and
+  `_arm64.deb`) in the releases, with the menu entry and the icon.
+
 ## [0.12.0] - 2026-11-23
 
 ### Added

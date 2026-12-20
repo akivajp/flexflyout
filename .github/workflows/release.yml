@@ -2,7 +2,7 @@ name: Release
 
 # Pushing a tag such as v0.1.0 builds the Windows and Linux binaries
 # (x86-64 and ARM64) and publishes a GitHub Release with notes from
-# CHANGELOG.md, the archives and their checksums.
+# CHANGELOG.md, the archives, the Debian packages and their checksums.
 #
 # Running the workflow by hand only builds the archives (uploaded as
 # artifacts), to check the packaging.
@@ -135,6 +135,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release --locked -p flexflyout
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked
       - name: Package
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -149,6 +151,9 @@ jobs:
           cp README.md README.ja.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -rf "dist/$name"
+          # The Debian package (flexflyout_<version>-1_<amd64|arm64>.deb),
+          # which deb-get installs from the release.
+          cargo deb -p flexflyout --no-build --output dist/
           ls -l dist
       - uses: actions/upload-artifact@v7
         with:

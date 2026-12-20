@@ -81,11 +81,17 @@ git clone https://github.com/akivajp/flexflyout.git
 cd flexflyout/packaging/aur/flexflyout-bin && makepkg -si
 ```
 
+On Debian, Ubuntu and derivatives (Kubuntu, KDE neon…), download `flexflyout_<version>-1_amd64.deb` (`arm64` for ARM64) from the [Releases](https://github.com/akivajp/flexflyout/releases) page and install it with a menu entry:
+
+```sh
+sudo apt install ./flexflyout_*_amd64.deb
+```
+
 Elsewhere (glibc 2.35 or newer), download `flexflyout-<version>-x86_64-unknown-linux-gnu.tar.gz` (`aarch64-unknown-linux-gnu` for ARM64) from the [Releases](https://github.com/akivajp/flexflyout/releases) page and put `flexflyout` on your `PATH`; `flexflyout.desktop` and `flexflyout.png` go to `~/.local/share/applications` and `~/.local/share/icons/hicolor/256x256/apps` for a menu entry.
 
 Start it from the menu or with `flexflyout`; starting it again while it runs opens the settings window. The tray icon (on KDE Plasma) has the same menu and tooltip as on Windows, with **Start at login** instead. The settings are in `~/.config/flexflyout/config.toml` and the log in `~/.local/state/flexflyout/`. As on Windows, FlexFlyout stays clear of KDE Plasma's own volume popup, or hides it (the volume popup only; Plasma's brightness and other popups stay) while it runs.
 
-To remove it: turn **Start at login** off (or delete `~/.config/autostart/flexflyout.desktop`), uninstall the package (`sudo pacman -R flexflyout-bin`) or delete the files, and delete `~/.config/flexflyout` and `~/.local/state/flexflyout` if you like.
+To remove it: turn **Start at login** off (or delete `~/.config/autostart/flexflyout.desktop`), uninstall the package (`sudo pacman -R flexflyout-bin`, `sudo apt remove flexflyout`) or delete the files, and delete `~/.config/flexflyout` and `~/.local/state/flexflyout` if you like.
 
 ## How it works
 
