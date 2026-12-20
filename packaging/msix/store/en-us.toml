@@ -27,7 +27,7 @@ FlexFlyout lives in the notification area, and its settings window shows each ch
 
 FlexFlyout is free and open source (MIT or Apache 2.0): https://github.com/akivajp/flexflyout'''
 # "What's new in this version": rewrite for each release.
-release_notes = "The accent color can now follow Windows' accent color (the settings window's \"The system's\" check box)."
+release_notes = "No changes for Windows (this release adds Debian packages for Linux)."
 features = [
   "Shows the playing track, playback controls and the volume when you change the volume or press a media key",
   "A small panel for each new track",

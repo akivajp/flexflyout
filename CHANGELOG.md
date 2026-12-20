@@ -7,6 +7,8 @@ include breaking changes).
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-20
+
 ### Added
 - Debian packages for Linux (`flexflyout_<version>-1_amd64.deb` and
   `_arm64.deb`) in the releases, with the menu entry and the icon.
@@ -218,7 +220,8 @@ The first release, for Windows 11.
 - English and Japanese.
 - `flexflyout --demo` shows sample tracks.
 
-[Unreleased]: https://github.com/akivajp/flexflyout/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/akivajp/flexflyout/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/akivajp/flexflyout/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/akivajp/flexflyout/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/akivajp/flexflyout/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/akivajp/flexflyout/compare/v0.9.0...v0.10.0
