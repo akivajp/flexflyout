@@ -175,10 +175,14 @@ mod startup_task {
                 log::info!("starts with Windows (startup task)");
                 Ok(())
             }
-            StartupTaskState::DisabledByUser => bail!(
-                "starting with Windows was turned off in the Task Manager or in Settings; \
+            StartupTaskState::DisabledByUser => {
+                // Only the user can turn it on again: show them where.
+                super::super::tray::open_url("ms-settings:startupapps");
+                bail!(
+                    "starting with Windows was turned off in the Task Manager or in Settings; \
                  turn it on there (Startup apps)"
-            ),
+                )
+            }
             StartupTaskState::DisabledByPolicy => {
                 bail!("starting with Windows is turned off by a policy")
             }

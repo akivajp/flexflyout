@@ -26,6 +26,9 @@ use i18n_embed_fl::fl;
 /// drag of a slider would otherwise write the file on every frame).
 const SAVE_DELAY: Duration = Duration::from_millis(300);
 
+/// How long to wait before writing again when the file could not be written.
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+
 /// How often the file is checked for changes made elsewhere.
 const FILE_CHECK: Duration = Duration::from_secs(1);
 
@@ -33,6 +36,10 @@ const FILE_CHECK: Duration = Duration::from_secs(1);
 /// changing, and how often it changes then (in seconds, egui's clock).
 const REPEAT_DELAY: f64 = 0.4;
 const REPEAT_INTERVAL: f64 = 0.05;
+
+/// Width of the column of labels, the same in every section so that the
+/// controls line up down the window (the longest label sets it).
+const LABEL_WIDTH: f32 = 160.0;
 
 /// Languages offered, besides the system's: code and name (in itself).
 const LANGUAGES: [(&str, &str); 2] = [("en", "English"), ("ja", "日本語")];
@@ -47,12 +54,15 @@ pub fn run(config_file: PathBuf, lang: Option<String>) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(fl!(state.loader, "settings-title"))
-            .with_inner_size([480.0, 620.0])
+            // Low enough to stay clear of the taskbar on a 768-pixel-high
+            // screen, in its middle; the rest scrolls.
+            .with_inner_size([540.0, 640.0])
             .with_min_inner_size([400.0, 320.0])
             .with_icon(icon())
             // The name of the desktop entry, so that Wayland desktops (KDE
             // Plasma) show its icon for the window instead of a generic one.
             .with_app_id("flexflyout"),
+        centered: true,
         ..Default::default()
     };
     eframe::run_native(
@@ -60,10 +70,37 @@ pub fn run(config_file: PathBuf, lang: Option<String>) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             os::install_fonts(&cc.egui_ctx);
+            set_style(&cc.egui_ctx);
             Ok(Box::new(state))
         }),
     )
     .map_err(|err| anyhow::anyhow!("the settings window failed: {err}"))
+}
+
+/// Makes the labels and the headings stand out more than egui's defaults
+/// (a dim gray), in both of its themes.
+fn set_style(ctx: &egui::Context) {
+    for (theme, text, strong) in [
+        (
+            egui::Theme::Dark,
+            egui::Color32::from_gray(205),
+            egui::Color32::from_gray(245),
+        ),
+        (
+            egui::Theme::Light,
+            egui::Color32::from_gray(50),
+            egui::Color32::from_gray(10),
+        ),
+    ] {
+        ctx.style_mut_of(theme, |style| {
+            style.visuals.widgets.noninteractive.fg_stroke.color = text;
+            // What `RichText::strong` (the headings) uses.
+            style.visuals.widgets.active.fg_stroke.color = strong;
+            style
+                .text_styles
+                .insert(egui::TextStyle::Heading, egui::FontId::proportional(17.0));
+        });
+    }
 }
 
 /// State of the settings window.
@@ -79,6 +116,14 @@ struct SettingsWindow {
     saved: Config,
     /// Why the file cannot be edited (it does not parse), if so.
     error: Option<String>,
+    /// What could not be done (writing the file, the autostart), to say so
+    /// in the window until it works.
+    problem: Option<String>,
+    /// The settings before "Restore the defaults", to take it back until
+    /// something else is changed.
+    before_defaults: Option<Config>,
+    /// Whether the window had the focus in the previous frame.
+    focused: bool,
     /// The settings as of the previous frame, and when they last changed.
     previous: Config,
     changed_at: Instant,
@@ -103,6 +148,9 @@ impl SettingsWindow {
             config: Config::default(),
             saved: Config::default(),
             error: None,
+            problem: None,
+            before_defaults: None,
+            focused: true,
             previous: Config::default(),
             changed_at: Instant::now(),
             stamp: None,
@@ -153,6 +201,10 @@ impl SettingsWindow {
                 let title = fl!(self.loader, "settings-title");
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
             }
+            // "Restore the defaults" can be taken back until the next change.
+            if self.config != Config::default() {
+                self.before_defaults = None;
+            }
             self.previous = self.config.clone();
             self.changed_at = now;
         }
@@ -181,12 +233,29 @@ impl SettingsWindow {
                 log::info!("settings written: {:?}", self.config);
                 self.saved = self.config.clone();
                 self.stamp = modified(&self.config_file);
+                self.problem = None;
             }
             Err(err) => {
                 log::error!("{}: {err}", self.config_file.display());
-                self.error = Some(err.to_string());
+                let text = fl!(self.loader, "settings-save-error");
+                self.problem = Some(format!("{text} ({err})"));
+                // Tried again after a while, not in every frame.
+                self.changed_at = Instant::now() + RETRY_DELAY;
             }
         }
+    }
+
+    /// Lists the monitors and the players again when the window gets the
+    /// focus back: they may have come or gone meanwhile, and the tray menu
+    /// may have changed the autostart.
+    fn refresh_on_focus(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|input| input.focused);
+        if focused && !self.focused {
+            self.autostart = os::autostart_enabled();
+            self.monitors = os::monitors();
+            self.players = os::players();
+        }
+        self.focused = focused;
     }
 }
 
@@ -244,7 +313,11 @@ pub fn spawn(
     config_file: &std::path::Path,
     lang: Option<&str>,
 ) -> std::io::Result<std::process::Child> {
-    let mut command = std::process::Command::new(std::env::current_exe()?);
+    #[cfg(target_os = "linux")]
+    let exe = crate::platform::linux::desktop::current_exe()?;
+    #[cfg(not(target_os = "linux"))]
+    let exe = std::env::current_exe()?;
+    let mut command = std::process::Command::new(exe);
     command.arg("--settings").arg("--config").arg(config_file);
     if let Some(lang) = lang {
         command.arg("--lang").arg(lang);
@@ -397,6 +470,14 @@ impl eframe::App for SettingsWindow {
         if self.error.is_none() {
             self.sync_with_file(ctx);
         }
+        self.refresh_on_focus(ctx);
+    }
+
+    /// Writes a change made just before the window was closed.
+    fn on_exit(&mut self) {
+        if self.error.is_none() && self.config != self.saved {
+            self.write_file();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -433,17 +514,15 @@ impl SettingsWindow {
                 return;
             }
             ui.label(fl!(self.loader, "settings-note"));
-            ui.add_space(8.0);
+            if let Some(problem) = &self.problem {
+                ui.colored_label(ui.visuals().error_fg_color, problem);
+            }
             self.general(ui);
-            ui.add_space(12.0);
             self.display(ui);
-            ui.add_space(12.0);
             self.appearance(ui);
-            ui.add_space(12.0);
             self.new_track(ui);
-            ui.add_space(12.0);
             self.timing(ui);
-            ui.add_space(16.0);
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if ui.button(fl!(self.loader, "settings-open-file")).clicked() {
                     // Write pending changes first, so that the file shows them.
@@ -453,10 +532,21 @@ impl SettingsWindow {
                     os::open_in_editor(&self.config_file);
                 }
                 if ui.button(fl!(self.loader, "settings-defaults")).clicked() {
+                    if self.config != Config::default() {
+                        self.before_defaults = Some(self.config.clone());
+                    }
                     self.config = Config::default();
                 }
+                if let Some(before) = self.before_defaults.clone()
+                    && ui
+                        .button(fl!(self.loader, "settings-undo-defaults"))
+                        .clicked()
+                {
+                    self.config = before;
+                    self.before_defaults = None;
+                }
             });
-            ui.add_space(16.0);
+            ui.add_space(8.0);
             ui.separator();
             self.about(ui);
         });
@@ -485,47 +575,43 @@ impl SettingsWindow {
     /// Language, the Windows volume indicator, play / pause, autostart.
     fn general(&mut self, ui: &mut egui::Ui) {
         let loader = &self.loader;
-        ui.heading(fl!(loader, "settings-general"));
-        egui::Grid::new("general")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(fl!(loader, "settings-language"));
-                let language = &mut self.config.general.language;
-                let auto = fl!(loader, "settings-language-auto");
-                let current = LANGUAGES
-                    .iter()
-                    .find(|(code, _)| language.eq_ignore_ascii_case(code))
-                    .map_or(auto.clone(), |(_, name)| (*name).to_owned());
-                egui::ComboBox::from_id_salt("language")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(language, "auto".to_owned(), auto);
-                        for (code, name) in LANGUAGES {
-                            ui.selectable_value(language, code.to_owned(), name);
-                        }
-                    });
-                ui.end_row();
+        heading(ui, fl!(loader, "settings-general"));
+        section_grid("general").show(ui, |ui| {
+            ui.label(fl!(loader, "settings-language"));
+            let language = &mut self.config.general.language;
+            let auto = fl!(loader, "settings-language-auto");
+            let current = LANGUAGES
+                .iter()
+                .find(|(code, _)| language.eq_ignore_ascii_case(code))
+                .map_or(auto.clone(), |(_, name)| (*name).to_owned());
+            egui::ComboBox::from_id_salt("language")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(language, "auto".to_owned(), auto);
+                    for (code, name) in LANGUAGES {
+                        ui.selectable_value(language, code.to_owned(), name);
+                    }
+                });
+            ui.end_row();
 
-                // The system's volume indicator, where it can be avoided or hidden.
-                if let Some((label, hide)) = native_osd_labels() {
-                    ui.label(loader.get(label));
-                    ui.vertical(|ui| {
-                        let mode = &mut self.config.general.native_osd;
-                        for (value, id) in [
-                            (NativeOsd::Avoid, "settings-native-osd-avoid"),
-                            (NativeOsd::Hide, hide),
-                            (NativeOsd::Keep, "settings-native-osd-keep"),
-                        ] {
-                            ui.radio_value(mode, value, loader.get(id));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-        // The player to follow: "Auto", the players there are, and the one
-        // chosen if it is not running now.
-        ui.horizontal(|ui| {
+            // The system's volume indicator, where it can be avoided or hidden.
+            if let Some((label, hide)) = native_osd_labels() {
+                ui.label(loader.get(label));
+                ui.vertical(|ui| {
+                    let mode = &mut self.config.general.native_osd;
+                    for (value, id) in [
+                        (NativeOsd::Avoid, "settings-native-osd-avoid"),
+                        (NativeOsd::Hide, hide),
+                        (NativeOsd::Keep, "settings-native-osd-keep"),
+                    ] {
+                        ui.radio_value(mode, value, loader.get(id));
+                    }
+                });
+                ui.end_row();
+            }
+
+            // The player to follow: "Auto", the players there are, and
+            // the one chosen if it is not running now.
             ui.label(fl!(loader, "settings-player"));
             let player = &mut self.config.general.player;
             let auto = fl!(loader, "settings-player-auto");
@@ -552,6 +638,7 @@ impl SettingsWindow {
                         ui.selectable_value(player, choice, name);
                     }
                 });
+            ui.end_row();
         });
         ui.checkbox(
             &mut self.config.general.show_on_play_pause,
@@ -574,46 +661,39 @@ impl SettingsWindow {
             .changed()
         {
             match os::set_autostart(autostart, &self.config_file) {
-                Ok(()) => self.autostart = autostart,
-                Err(err) => log::error!("{err:#}"),
+                Ok(()) => {
+                    self.autostart = autostart;
+                    self.problem = None;
+                }
+                Err(err) => {
+                    log::error!("{err:#}");
+                    let text = fl!(loader, "settings-autostart-error");
+                    self.problem = Some(format!("{text} ({err:#})"));
+                }
             }
         }
     }
 
-    /// Monitor, position, offsets, size and opacity.
+    /// Monitor, position, offsets and size.
     fn display(&mut self, ui: &mut egui::Ui) {
         let loader = &self.loader;
-        ui.heading(fl!(loader, "settings-display"));
+        heading(ui, fl!(loader, "settings-display"));
         let display = &mut self.config.display;
-        egui::Grid::new("display")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                placement_rows(
-                    ui,
-                    "display",
-                    loader,
-                    &self.monitors,
-                    PlacementFields {
-                        monitor: &mut display.monitor,
-                        anchor: &mut display.anchor,
-                        offset_x: &mut display.offset_x,
-                        offset_y: &mut display.offset_y,
-                        scale: &mut display.scale,
-                    },
-                );
-                ui.label(fl!(loader, "settings-opacity"));
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::Slider::new(&mut display.opacity, 0.0..=1.0)
-                            .step_by(0.01)
-                            .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
-                            .custom_parser(parse_percent),
-                    );
-                    steppers(ui, loader, &mut display.opacity, 0.01, 0.0..=1.0);
-                });
-                ui.end_row();
-            });
+        section_grid("display").show(ui, |ui| {
+            placement_rows(
+                ui,
+                "display",
+                loader,
+                &self.monitors,
+                PlacementFields {
+                    monitor: &mut display.monitor,
+                    anchor: &mut display.anchor,
+                    offset_x: &mut display.offset_x,
+                    offset_y: &mut display.offset_y,
+                    scale: &mut display.scale,
+                },
+            );
+        });
         ui.checkbox(
             &mut display.remember_drag,
             fl!(loader, "settings-remember-drag"),
@@ -623,37 +703,34 @@ impl SettingsWindow {
     /// What a new track shows, for how long, and where.
     fn new_track(&mut self, ui: &mut egui::Ui) {
         let loader = &self.loader;
-        ui.heading(fl!(loader, "settings-new-track"));
+        heading(ui, fl!(loader, "settings-new-track"));
         let new_track = &mut self.config.new_track;
-        egui::Grid::new("new-track")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(fl!(loader, "settings-new-track-show"));
-                ui.vertical(|ui| {
-                    for (value, id) in [
-                        (NewTrackShow::Compact, "settings-new-track-compact"),
-                        (NewTrackShow::Flyout, "settings-new-track-flyout"),
-                        (NewTrackShow::Nothing, "settings-new-track-nothing"),
-                    ] {
-                        ui.radio_value(&mut new_track.show, value, loader.get(id));
-                    }
-                });
-                ui.end_row();
-                if new_track.show == NewTrackShow::Compact {
-                    ui.label(fl!(loader, "settings-new-track-hold"));
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut new_track.hold_ms)
-                                .range(0..=600_000)
-                                .speed(50.0)
-                                .suffix(" ms"),
-                        );
-                        steppers(ui, loader, &mut new_track.hold_ms, 100.0, 0.0..=600_000.0);
-                    });
-                    ui.end_row();
+        section_grid("new-track").show(ui, |ui| {
+            ui.label(fl!(loader, "settings-new-track-show"));
+            ui.vertical(|ui| {
+                for (value, id) in [
+                    (NewTrackShow::Compact, "settings-new-track-compact"),
+                    (NewTrackShow::Flyout, "settings-new-track-flyout"),
+                    (NewTrackShow::Nothing, "settings-new-track-nothing"),
+                ] {
+                    ui.radio_value(&mut new_track.show, value, loader.get(id));
                 }
             });
+            ui.end_row();
+            if new_track.show == NewTrackShow::Compact {
+                ui.label(fl!(loader, "settings-new-track-hold"));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut new_track.hold_ms)
+                            .range(0..=600_000)
+                            .speed(50.0)
+                            .suffix(" ms"),
+                    );
+                    steppers(ui, loader, &mut new_track.hold_ms, 100.0, 0.0..=600_000.0);
+                });
+                ui.end_row();
+            }
+        });
         if new_track.show != NewTrackShow::Compact {
             return;
         }
@@ -662,185 +739,187 @@ impl SettingsWindow {
             fl!(loader, "settings-new-track-same-place"),
         );
         if !new_track.same_place {
-            egui::Grid::new("new-track-place")
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    placement_rows(
-                        ui,
-                        "new-track",
-                        loader,
-                        &self.monitors,
-                        PlacementFields {
-                            monitor: &mut new_track.monitor,
-                            anchor: &mut new_track.anchor,
-                            offset_x: &mut new_track.offset_x,
-                            offset_y: &mut new_track.offset_y,
-                            scale: &mut new_track.scale,
-                        },
-                    );
-                });
+            section_grid("new-track-place").show(ui, |ui| {
+                placement_rows(
+                    ui,
+                    "new-track",
+                    loader,
+                    &self.monitors,
+                    PlacementFields {
+                        monitor: &mut new_track.monitor,
+                        anchor: &mut new_track.anchor,
+                        offset_x: &mut new_track.offset_x,
+                        offset_y: &mut new_track.offset_y,
+                        scale: &mut new_track.scale,
+                    },
+                );
+            });
         }
     }
 
-    /// Colors, corners and the parts of the flyout to show.
+    /// Colors, opacity, corners and the parts of the flyout to show.
     fn appearance(&mut self, ui: &mut egui::Ui) {
         use flexflyout_core::config::{DEFAULT_ACCENT, MAX_CORNER_RADIUS, SYSTEM_ACCENT};
         use flexflyout_core::{Appearance, Theme};
 
         let loader = &self.loader;
-        ui.heading(fl!(loader, "settings-appearance"));
+        heading(ui, fl!(loader, "settings-appearance"));
         let appearance = &mut self.config.appearance;
-        egui::Grid::new("appearance")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(fl!(loader, "settings-theme"));
-                ui.horizontal(|ui| {
-                    ui.radio_value(
-                        &mut appearance.theme,
-                        Theme::Dark,
-                        fl!(loader, "settings-theme-dark"),
-                    );
-                    ui.radio_value(
-                        &mut appearance.theme,
-                        Theme::Light,
-                        fl!(loader, "settings-theme-light"),
-                    );
-                    ui.radio_value(
-                        &mut appearance.theme,
-                        Theme::System,
-                        fl!(loader, "settings-theme-system"),
-                    );
-                });
-                ui.end_row();
-
-                ui.label(fl!(loader, "settings-accent"));
-                ui.horizontal(|ui| {
-                    // The desktop's accent (Windows' or the Linux
-                    // desktop's); the color button is then off.
-                    let mut system = appearance.accent_follows_system();
-                    if ui
-                        .checkbox(&mut system, fl!(loader, "settings-accent-system"))
-                        .changed()
-                    {
-                        appearance.accent = if system {
-                            SYSTEM_ACCENT.to_owned()
-                        } else {
-                            DEFAULT_ACCENT.to_owned()
-                        };
-                    }
-                    ui.add_enabled_ui(!appearance.accent_follows_system(), |ui| {
-                        let (r, g, b) = appearance.accent_rgb();
-                        let mut rgb = [r, g, b];
-                        if ui.color_edit_button_srgb(&mut rgb).changed() {
-                            appearance.accent =
-                                format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
-                        }
-                        let is_default =
-                            appearance.accent_rgb() == Appearance::default().accent_rgb();
-                        if ui
-                            .add_enabled(
-                                !is_default,
-                                egui::Button::new(fl!(loader, "settings-accent-default")),
-                            )
-                            .clicked()
-                        {
-                            appearance.accent = DEFAULT_ACCENT.to_owned();
-                        }
-                    });
-                });
-                ui.end_row();
-
-                ui.label(fl!(loader, "settings-corner-radius"));
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::Slider::new(&mut appearance.corner_radius, 0..=MAX_CORNER_RADIUS)
-                            .suffix(" px"),
-                    );
-                    steppers(
-                        ui,
-                        loader,
-                        &mut appearance.corner_radius,
-                        1.0,
-                        0.0..=f64::from(MAX_CORNER_RADIUS),
-                    );
-                });
-                ui.end_row();
-
-                ui.label(fl!(loader, "settings-parts"));
-                ui.vertical(|ui| {
-                    for (value, id) in [
-                        (&mut appearance.show_cover_art, "settings-show-cover-art"),
-                        (&mut appearance.show_position, "settings-show-position"),
-                        (
-                            &mut appearance.show_shuffle_repeat,
-                            "settings-show-shuffle-repeat",
-                        ),
-                        (&mut appearance.show_volume, "settings-show-volume"),
-                    ] {
-                        ui.checkbox(value, loader.get(id));
-                    }
-                });
-                ui.end_row();
+        let opacity = &mut self.config.display.opacity;
+        section_grid("appearance").show(ui, |ui| {
+            ui.label(fl!(loader, "settings-theme"));
+            ui.horizontal(|ui| {
+                ui.radio_value(
+                    &mut appearance.theme,
+                    Theme::Dark,
+                    fl!(loader, "settings-theme-dark"),
+                );
+                ui.radio_value(
+                    &mut appearance.theme,
+                    Theme::Light,
+                    fl!(loader, "settings-theme-light"),
+                );
+                ui.radio_value(
+                    &mut appearance.theme,
+                    Theme::System,
+                    fl!(loader, "settings-theme-system"),
+                );
             });
+            ui.end_row();
+
+            ui.label(fl!(loader, "settings-accent"));
+            ui.horizontal(|ui| {
+                // The desktop's accent (Windows' or the Linux
+                // desktop's); the color button is then off.
+                let mut system = appearance.accent_follows_system();
+                if ui
+                    .checkbox(&mut system, fl!(loader, "settings-accent-system"))
+                    .changed()
+                {
+                    appearance.accent = if system {
+                        SYSTEM_ACCENT.to_owned()
+                    } else {
+                        DEFAULT_ACCENT.to_owned()
+                    };
+                }
+                ui.add_enabled_ui(!appearance.accent_follows_system(), |ui| {
+                    let (r, g, b) = appearance.accent_rgb();
+                    let mut rgb = [r, g, b];
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        appearance.accent = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                    }
+                    let is_default = appearance.accent_rgb() == Appearance::default().accent_rgb();
+                    if ui
+                        .add_enabled(
+                            !is_default,
+                            egui::Button::new(fl!(loader, "settings-accent-default")),
+                        )
+                        .clicked()
+                    {
+                        appearance.accent = DEFAULT_ACCENT.to_owned();
+                    }
+                });
+            });
+            ui.end_row();
+
+            ui.label(fl!(loader, "settings-opacity"));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Slider::new(&mut *opacity, 0.0..=1.0)
+                        .step_by(0.01)
+                        .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
+                        .custom_parser(parse_percent),
+                );
+                steppers(ui, loader, opacity, 0.01, 0.0..=1.0);
+            });
+            ui.end_row();
+
+            ui.label(fl!(loader, "settings-corner-radius"));
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Slider::new(&mut appearance.corner_radius, 0..=MAX_CORNER_RADIUS)
+                        .suffix(" px"),
+                );
+                steppers(
+                    ui,
+                    loader,
+                    &mut appearance.corner_radius,
+                    1.0,
+                    0.0..=f64::from(MAX_CORNER_RADIUS),
+                );
+            });
+            ui.end_row();
+
+            ui.label(fl!(loader, "settings-parts"));
+            ui.vertical(|ui| {
+                for (value, id) in [
+                    (&mut appearance.show_cover_art, "settings-show-cover-art"),
+                    (&mut appearance.show_position, "settings-show-position"),
+                    (
+                        &mut appearance.show_shuffle_repeat,
+                        "settings-show-shuffle-repeat",
+                    ),
+                    (&mut appearance.show_volume, "settings-show-volume"),
+                ] {
+                    ui.checkbox(value, loader.get(id));
+                }
+            });
+            ui.end_row();
+        });
     }
 
     /// Fade in, display time, fade out.
     fn timing(&mut self, ui: &mut egui::Ui) {
         let loader = &self.loader;
-        ui.heading(fl!(loader, "settings-timing"));
+        heading(ui, fl!(loader, "settings-timing"));
         let timing = &mut self.config.timing;
         let max_fade = flexflyout_core::config::MAX_FADE_MS;
-        egui::Grid::new("timing")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                // The speed of a drag, and the step of the "−" and "+" buttons.
-                for (id, value, max, speed, step) in [
-                    (
-                        "settings-fade-in",
-                        &mut timing.fade_in_ms,
-                        max_fade,
-                        5.0,
-                        10.0,
-                    ),
-                    ("settings-hold", &mut timing.hold_ms, 600_000, 50.0, 100.0),
-                    (
-                        "settings-fade-out",
-                        &mut timing.fade_out_ms,
-                        max_fade,
-                        5.0,
-                        10.0,
-                    ),
-                ] {
-                    ui.label(loader.get(id));
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::DragValue::new(&mut *value)
-                                .range(0..=max)
-                                .speed(speed)
-                                .suffix(" ms"),
-                        );
-                        steppers(ui, loader, value, step, 0.0..=max as f64);
-                    });
-                    ui.end_row();
-                }
-                ui.label(loader.get("settings-animation"));
+        section_grid("timing").show(ui, |ui| {
+            // The speed of a drag, and the step of the "−" and "+" buttons.
+            for (id, value, max, speed, step) in [
+                (
+                    "settings-fade-in",
+                    &mut timing.fade_in_ms,
+                    max_fade,
+                    5.0,
+                    10.0,
+                ),
+                ("settings-hold", &mut timing.hold_ms, 600_000, 50.0, 100.0),
+                (
+                    "settings-fade-out",
+                    &mut timing.fade_out_ms,
+                    max_fade,
+                    5.0,
+                    10.0,
+                ),
+            ] {
+                ui.label(loader.get(id));
                 ui.horizontal(|ui| {
-                    ui.radio_value(
-                        &mut timing.animation,
-                        Animation::Slide,
-                        loader.get("settings-animation-slide"),
+                    ui.add(
+                        egui::DragValue::new(&mut *value)
+                            .range(0..=max)
+                            .speed(speed)
+                            .suffix(" ms"),
                     );
-                    ui.radio_value(
-                        &mut timing.animation,
-                        Animation::Fade,
-                        loader.get("settings-animation-fade"),
-                    );
+                    steppers(ui, loader, value, step, 0.0..=max as f64);
                 });
                 ui.end_row();
+            }
+            ui.label(loader.get("settings-animation"));
+            ui.horizontal(|ui| {
+                ui.radio_value(
+                    &mut timing.animation,
+                    Animation::Slide,
+                    loader.get("settings-animation-slide"),
+                );
+                ui.radio_value(
+                    &mut timing.animation,
+                    Animation::Fade,
+                    loader.get("settings-animation-fade"),
+                );
             });
+            ui.end_row();
+        });
     }
 
     /// Replaces a file that cannot be read with the commented defaults,
@@ -856,6 +935,25 @@ impl SettingsWindow {
             Err(err) => self.error = Some(err.to_string()),
         }
     }
+}
+
+/// The heading of a section, over a line that sets it off from the one
+/// before.
+fn heading(ui: &mut egui::Ui, text: String) {
+    ui.add_space(10.0);
+    ui.separator();
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(text).heading().strong());
+    ui.add_space(4.0);
+}
+
+/// The grid of a section: a column of labels as wide as in the others, and
+/// one of controls.
+fn section_grid(id: &str) -> egui::Grid {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .min_col_width(LABEL_WIDTH)
+        .spacing([16.0, 8.0])
 }
 
 /// The placement settings a grid row each edits: the monitor, the anchor,

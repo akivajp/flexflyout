@@ -31,6 +31,23 @@ fn open(target: &std::ffi::OsStr) {
     }
 }
 
+/// Where this program is. After an update replaced it while it runs, Linux
+/// tells its path with " (deleted)" at the end; the new one is there.
+pub fn current_exe() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(|path| without_deleted(path, Path::exists))
+}
+
+/// `path` without the mark of a deleted file, if the file without it exists.
+fn without_deleted(path: PathBuf, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    match path
+        .to_str()
+        .and_then(|text| text.strip_suffix(" (deleted)"))
+    {
+        Some(replaced) if exists(Path::new(replaced)) => PathBuf::from(replaced),
+        _ => path,
+    }
+}
+
 /// Where the autostart entry goes:
 /// `$XDG_CONFIG_HOME/autostart/flexflyout.desktop` (or `~/.config/...`).
 fn autostart_file() -> Option<PathBuf> {
@@ -61,7 +78,7 @@ pub fn set_autostart(enabled: bool, config_file: &Path) -> anyhow::Result<()> {
             _ => Ok(()),
         };
     }
-    let exe = std::env::current_exe().context("cannot tell where this program is")?;
+    let exe = current_exe().context("cannot tell where this program is")?;
     let mut exec = quote(&exe.to_string_lossy());
     if config_file != crate::settings::default_file() {
         exec.push_str(" --config ");
@@ -137,6 +154,23 @@ pub fn notify(summary: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_program_is_found_again() {
+        let path = |text: &str| PathBuf::from(text);
+        let there = |_: &Path| true;
+        let gone = |_: &Path| false;
+        let marked = "/usr/bin/flexflyout (deleted)";
+        assert_eq!(
+            without_deleted(path(marked), there),
+            path("/usr/bin/flexflyout")
+        );
+        assert_eq!(without_deleted(path(marked), gone), path(marked));
+        assert_eq!(
+            without_deleted(path("/x/flexflyout"), there),
+            path("/x/flexflyout")
+        );
+    }
 
     #[test]
     fn exec_arguments_are_quoted() {
