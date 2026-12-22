@@ -2,7 +2,7 @@
 # The release binary of FlexFlyout for Arch Linux and derivatives (CachyOS,
 # EndeavourOS, Manjaro). Build and install with: makepkg -si
 pkgname=flexflyout-bin
-pkgver=0.12.1
+pkgver=0.13.0
 pkgrel=1
 pkgdesc="Media flyout for KDE Plasma (Wayland): cover art, playback controls and volume, sized and placed where you want"
 arch=('x86_64' 'aarch64')
@@ -16,8 +16,8 @@ conflicts=('flexflyout')
 _release="https://github.com/akivajp/flexflyout/releases/download/v${pkgver}"
 source_x86_64=("${_release}/flexflyout-v${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("${_release}/flexflyout-v${pkgver}-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums_x86_64=('73169ca9b20b21ee36cde0c931b3265cc553ab0c3c92174c74dc24f926a13933')
-sha256sums_aarch64=('8707b56efe9379cb8be744cba822461c4d9bd4852f87afc4fbf9a845c6acda0a')
+sha256sums_x86_64=('0987d3c1fd50c38a029207d0c320c69254d9e0191bd6e7654bdbf98e8bd45274')
+sha256sums_aarch64=('dd63c32017a3489ca76b00c9d415b07db2325f640909904d82564037cb8f163c')
 
 package() {
     cd "flexflyout-v${pkgver}-${CARCH}-unknown-linux-gnu"
