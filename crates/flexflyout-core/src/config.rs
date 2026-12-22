@@ -602,8 +602,16 @@ impl Config {
     /// Writes the values that differ between `before` and `self` into the
     /// file at `path` (see [`update_text`]), or into a new file with the
     /// commented defaults if there is none. The file is replaced in one
-    /// step, so that a reader never sees half of it.
+    /// step, so that a reader never sees half of it. A symbolic link (to a
+    /// folder of dotfiles, say) stays one: the file it leads to is replaced.
     pub fn save(&self, path: &Path, before: &Config) -> Result<(), Error> {
+        // Fails for a file that does not exist yet: then it is made here.
+        // (Only for a link: Windows would turn any path into its \\?\ form.)
+        let target = std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.is_symlink())
+            .then(|| std::fs::canonicalize(path).ok())
+            .flatten();
+        let path = target.as_deref().unwrap_or(path);
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => DEFAULT_FILE.to_owned(),
@@ -616,6 +624,10 @@ impl Config {
         let mut temporary = path.as_os_str().to_owned();
         temporary.push(".tmp");
         std::fs::write(&temporary, text).map_err(Error::Write)?;
+        // The new file keeps the old one's permissions, where they can be set.
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&temporary, metadata.permissions());
+        }
         std::fs::rename(&temporary, path).map_err(Error::Write)
     }
 
@@ -702,7 +714,12 @@ pub fn update_text(text: &str, before: &Config, after: &Config) -> Result<String
             if old == Some(value) {
                 continue;
             }
-            if !document.contains_table(section) {
+            // Written as `[section]` or as an inline table; anything else
+            // would not have been read as settings.
+            if document
+                .get(section)
+                .is_none_or(|item| !item.is_table_like())
+            {
                 document[section] = toml_edit::table();
             }
             let new = edit_value(value);
@@ -1064,5 +1081,33 @@ mod tests {
         std::fs::write(&path, "[timing]\nhold_ms = 1000\n").unwrap();
         assert!(!Config::write_default_if_missing(&path).unwrap());
         assert_eq!(Config::load(&path).unwrap().config.timing.hold_ms, 1000);
+    }
+
+    #[test]
+    fn an_inline_section_keeps_its_other_keys() {
+        let text = "display = { scale = 1.5, anchor = \"top\" }\n";
+        let before: Config = toml::from_str(text).unwrap();
+        let mut after = before.clone();
+        after.display.offset_x = 7;
+        let new = update_text(text, &before, &after).unwrap();
+        assert_eq!(toml::from_str::<Config>(&new).unwrap(), after, "{new}");
+        assert!(new.contains("scale = 1.5"), "{new}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_link_keeps_the_link() {
+        let dir = std::env::temp_dir().join(format!("flexflyout-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, link) = (dir.join("dotfile.toml"), dir.join("config.toml"));
+        std::fs::write(&file, DEFAULT_FILE).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let before = Config::default();
+        let mut after = before.clone();
+        after.display.offset_x = 7;
+        after.save(&link, &before).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(Config::load(&file).unwrap().config, after);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
