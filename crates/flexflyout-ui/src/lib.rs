@@ -342,9 +342,11 @@ const POSITION_ROW: f32 = 22.0;
 const NO_POSITION_ROW: f32 = 6.0;
 /// Room between the playback buttons and the volume row.
 const VOLUME_GAP: f32 = 14.0;
-/// Size of the playback buttons, and the gap between them.
+/// Size of the playback buttons.
 const BUTTON_SIZE: egui::Vec2 = vec2(36.0, 28.0);
-const BUTTON_GAP: f32 = 6.0;
+/// Gap between the playback buttons: the five of them span the column, so
+/// that they end where the buttons above and below them do.
+const BUTTON_GAP: f32 = (COLUMN_WIDTH - 5.0 * BUTTON_SIZE.x) / 4.0;
 /// Size of the small buttons (close, pin, settings, mute).
 const SMALL_BUTTON_SIZE: egui::Vec2 = vec2(28.0, 24.0);
 /// Width kept for a time or the percentage next to a bar.
@@ -589,9 +591,17 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
         .and_then(|track| track.timeline.zip(track.position_at(view.now)))
     {
         let y = top + HEADER_HEIGHT + 10.0;
+        let font = FontId::proportional(12.0);
+        // Room for the length on both sides, the longer of the two times:
+        // past an hour ("1:02:03") it is wider than the usual room.
+        let length_width = painter
+            .layout_no_wrap(format_time(timeline.length), font.clone(), colors.secondary)
+            .size()
+            .x;
+        let label_width = BAR_LABEL_WIDTH.max(length_width + 10.0);
         let bar = Rect::from_min_max(
-            pos2(left + BAR_LABEL_WIDTH, y - 2.0),
-            pos2(right - BAR_LABEL_WIDTH, y + 2.0),
+            pos2(left + label_width, y - 2.0),
+            pos2(right - label_width, y + 2.0),
         );
         let length = timeline.length.as_secs_f32();
         let value = position.as_secs_f32() / length;
@@ -603,7 +613,6 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
         if response.clicked() || response.drag_stopped() {
             command = Some(Command::Seek(Duration::from_secs_f32(shown * length)));
         }
-        let font = FontId::proportional(12.0);
         let played = Duration::from_secs_f32(shown * length);
         painter.text(
             pos2(left, y),
@@ -689,10 +698,8 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
     // right. The volume follows the pointer while the bar is held.
     if let Some(volume) = view.volume.filter(|_| appearance.show_volume) {
         let y = volume_y;
-        let mute = Rect::from_center_size(
-            pos2(left + SMALL_BUTTON_SIZE.x / 2.0 - 4.0, y),
-            SMALL_BUTTON_SIZE,
-        );
+        let mute =
+            Rect::from_center_size(pos2(left + SMALL_BUTTON_SIZE.x / 2.0, y), SMALL_BUTTON_SIZE);
         let icon = if volume.muted {
             Icon::SpeakerMuted
         } else {
@@ -735,20 +742,22 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
             colors.accent
         };
         paint_bar(&painter, bar, shown, fill, &colors, &response);
+        // Linux desktops can go over 100%: the bar is full then, but the
+        // number tells.
+        let held = response.is_pointer_button_down_on() || response.clicked();
         let shown_volume = Volume {
-            level: shown,
+            level: if held { shown } else { volume.level },
             ..volume
         };
-        if (response.is_pointer_button_down_on() || response.clicked())
-            && shown_volume.percent() != volume.percent()
-        {
+        if held && shown_volume.percent() != volume.percent() {
             command = Some(Command::SetVolume(shown));
         }
         // The wheel over the bar changes the volume step by step, up for
         // louder, to whole percents.
         let steps = wheel_steps(ui, &response);
-        if steps != 0 {
-            let stepped = (level + steps as f32 * WHEEL_STEP).clamp(0.0, 1.0);
+        // Over 100% already, a step up must not bring it down to 100%.
+        if steps < 0 || (steps > 0 && volume.level < 1.0) {
+            let stepped = (volume.level + steps as f32 * WHEEL_STEP).clamp(0.0, 1.0);
             command = Some(Command::SetVolume((stepped * 100.0).round() / 100.0));
         }
         let label = if volume.muted {
@@ -983,13 +992,16 @@ fn player_menu(
                         Stroke::new(1.6, colors.accent),
                     ));
                 }
-                painter.with_clip_rect(row).text(
-                    pos2(row.left() + 20.0, row.center().y),
-                    Align2::LEFT_CENTER,
-                    name,
+                // One line, ending in "…" when the name is too long.
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    name.to_owned(),
                     FontId::proportional(13.0),
                     colors.text,
                 );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(row.width() - 24.0);
+                let text = painter.layout_job(job);
+                let text_pos = pos2(row.left() + 20.0, row.center().y - text.size().y / 2.0);
+                painter.galley(text_pos, text, colors.text);
                 if response.clicked() {
                     chosen = Some(choice);
                 }
@@ -1426,6 +1438,17 @@ mod tests {
         harness_with(track, labels, now, false, &DEFAULT)
     }
 
+    /// Draws the panel over the whole window, as the hosts do (the harness
+    /// keeps a margin otherwise, and the rows would not have their width).
+    fn draw_whole(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
+        let window = ui.ctx().content_rect();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(window), |ui| {
+            ui.set_clip_rect(window);
+            draw(ui, view)
+        })
+        .inner
+    }
+
     /// [`harness`], pinned or not, with the given appearance.
     fn harness_with<'a>(
         track: &'a NowPlaying,
@@ -1455,7 +1478,7 @@ mod tests {
                         player_choice: None,
                         current_player: Some("Chrome"),
                     };
-                    commands.extend(draw(ui, &view));
+                    commands.extend(draw_whole(ui, &view));
                 },
                 Vec::new(),
             )
@@ -1527,7 +1550,7 @@ mod tests {
                         player_choice: None,
                         current_player: None,
                     };
-                    commands.extend(draw(ui, &view));
+                    commands.extend(draw_whole(ui, &view));
                 },
                 Vec::new(),
             );
@@ -1810,6 +1833,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_rows_line_up_with_the_column() {
+        let now = Instant::now();
+        let track = track(now);
+        let labels = labels();
+        let harness = harness(&track, &labels, now);
+        let rect = |name: &str| harness.get_by_label(name).rect();
+        assert!((rect("Shuffle").left() - rect("Mute").left()).abs() < 0.01);
+        assert!((rect("Repeat").right() - rect("Settings").right()).abs() < 0.01);
+        assert!((rect("Repeat").right() - rect("Close").right()).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_position_bar_leaves_room_for_long_times() {
+        let now = Instant::now();
+        let labels = labels();
+        let mut widths = Vec::new();
+        for length in [60, 36_000] {
+            let mut track = track(now);
+            if let Some(timeline) = &mut track.timeline {
+                timeline.length = Duration::from_secs(length);
+            }
+            let harness = harness(&track, &labels, now);
+            widths.push(harness.get_by_label("Position").rect().width());
+        }
+        assert!(widths[1] < widths[0], "{widths:?}");
     }
 
     #[test]
