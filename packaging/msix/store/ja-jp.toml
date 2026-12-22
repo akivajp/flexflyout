@@ -27,7 +27,7 @@ FlexFlyout は通知領域に常駐します。設定ウィンドウで変えた
 
 FlexFlyout は無料のオープンソースです（MIT または Apache 2.0）: https://github.com/akivajp/flexflyout'''
 # "What's new in this version": rewrite for each release.
-release_notes = "Windows 版の変更はありません（Linux 向けの Debian パッケージを追加した版です）。"
+release_notes = '設定ウィンドウを見やすく整理し、「既定値に戻す」を取り消せるようにしました。ミュート中に音量バーを動かすと、ミュートが解除されます。再生速度を変えた動画でも、シークバーの位置が合うようになりました。そのほか、表示の細かいずれや不具合を直しました。'
 features = [
   "音量を変えたときやメディアキーで、再生中の曲を操作ボタンと音量と一緒に表示",
   "曲が変わったときは小さな表示でお知らせ",

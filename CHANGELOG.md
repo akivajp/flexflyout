@@ -7,6 +7,8 @@ include breaking changes).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-23
+
 ### Added
 - The settings window can undo "Restore the defaults", and says so when the
   settings or the start at login cannot be saved.

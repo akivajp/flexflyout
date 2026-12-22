@@ -27,7 +27,7 @@ FlexFlyout lives in the notification area, and its settings window shows each ch
 
 FlexFlyout is free and open source (MIT or Apache 2.0): https://github.com/akivajp/flexflyout'''
 # "What's new in this version": rewrite for each release.
-release_notes = "No changes for Windows (this release adds Debian packages for Linux)."
+release_notes = 'The settings window is tidier, and "Restore the defaults" can be undone. Moving the volume bar unmutes. The seek bar follows the playback speed of videos. Also, small layout and other fixes.'
 features = [
   "Shows the playing track, playback controls and the volume when you change the volume or press a media key",
   "A small panel for each new track",
