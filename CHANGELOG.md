@@ -7,6 +7,38 @@ include breaking changes).
 
 ## [Unreleased]
 
+### Added
+- The settings window can undo "Restore the defaults", and says so when the
+  settings or the start at login cannot be saved.
+- The position bar follows the playback speed (a video at 2x, say).
+- Volumes above 100% (Linux) show as such.
+- Linux: the mouse pointer over the flyout takes the shape of what is
+  under it, on compositors with cursor-shape.
+
+### Changed
+- The settings window is tidier: aligned columns, clearer headings and
+  labels, the opacity under Appearance, and a height that fits small
+  screens. Many of its texts are clearer, the Japanese ones above all.
+- Moving the volume bar, or the wheel over it, unmutes.
+- Choosing another player no longer shows the flyout as a preview.
+
+### Fixed
+- The buttons and the volume row line up with the flyout's right edge, and
+  the times of tracks of an hour or more no longer run into the bar.
+- A paused track of another player no longer shows as a new track when the
+  player that was playing quits.
+- The settings window no longer loses a change made just before closing it,
+  replaces a settings file that is a symbolic link, or drops keys of inline
+  tables.
+- A dragged flyout comes back on screen when its monitor goes away.
+- Windows: FlexFlyout started from a terminal keeps running when the
+  terminal closes, and says what is wrong with a wrong option.
+- Windows: the volume and the players are followed again after an error.
+- Windows: a hidden volume indicator comes back at sign-out too.
+- Linux: a player that does not answer no longer holds up the others.
+- Linux: Plasma's volume popup, when hidden, comes back when the compositor
+  goes away, and one the user had turned off stays off.
+
 ## [0.12.1] - 2026-12-20
 
 ### Added

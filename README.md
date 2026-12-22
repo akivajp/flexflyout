@@ -6,13 +6,18 @@
 
 [日本語](README.ja.md)
 
-> **Early development.** Windows 11 and KDE Plasma (Wayland) work; GNOME follows.
+> **Early development.** Works on Windows 11 and KDE Plasma (Wayland); GNOME is planned.
 
-A flexible, cross-platform media flyout. When you change the volume or press a media key, it pops up with what is playing — cover art, title and artist — along with the position in the track, playback controls (including shuffle and repeat) and the volume, then fades away. A new track shows a small panel with just its cover art, title and artist; click it for the whole flyout. Click or drag the bars to seek or set the volume, or turn the mouse wheel over the volume bar. Pin the flyout to keep it on screen — and drag it wherever you like, optionally as its new usual place — or close it at once.
+A media flyout for Windows and Linux: when you change the volume or press a media key, it shows what is playing in a corner of the screen. Its place, size and look are yours to adjust.
+
+- The flyout shows the cover art, title and artist, a seek bar, the playback controls (with shuffle and repeat) and the volume, and fades away after a few seconds.
+- A new track shows a small panel with just its cover art, title and artist; click it for the whole flyout.
+- Click or drag the bars to seek or set the volume, or turn the mouse wheel over the volume bar.
+- Pin the flyout to keep it on screen, and drag it wherever you like — optionally as its new usual place.
 
 <p align="center"><img src="docs/images/demo-en.gif" alt="The flyout in action: it slides in as the volume goes up, the mouse wheel over the volume bar raises it further, the player button lists Auto, mpv and Radio and mpv is chosen; then a new track shows the small panel, and a click on it opens the whole flyout" width="460"></p>
 
-Screen sizes and monitor setups differ from desk to desk, so every part of the flyout is meant to be adjustable:
+Screen sizes and monitor setups differ from desk to desk, so you can adjust:
 
 - **Size** — scale the whole flyout
 - **Position** — nine anchor points plus pixel offsets
@@ -24,7 +29,7 @@ Screen sizes and monitor setups differ from desk to desk, so every part of the f
 - **Player** — follow whichever player plays, or only the one you choose (Spotify, say), from the flyout's player button or the settings
 - **New tracks** — a small panel (with its own place, size and display time, or the flyout's), the whole flyout, or nothing
 
-<p align="center"><img src="docs/images/settings-en.png" alt="The settings window, with the flyout showing in the top right corner as a preview of the changes" width="640"></p>
+<p align="center"><img src="docs/images/settings-en.png" alt="The settings window, and the flyout showing the changes" width="640"></p>
 
 <sub>Screenshots and the animation taken on Linux with sample tracks; the flyout looks the same on Windows 11.</sub>
 
@@ -34,10 +39,10 @@ Screen sizes and monitor setups differ from desk to desk, so every part of the f
 |---|---|
 | Windows 11 | Available (x86_64 and ARM64) |
 | Linux — KDE Plasma (Wayland) | Available (x86_64 and ARM64); also sway, Hyprland and other compositors with layer-shell |
-
-The ARM64 builds are built and started (the demo) on ARM64 machines by the CI, but not yet tried on real ARM64 hardware: reports are welcome.
 | Linux — GNOME (Wayland) | Planned, as a small GNOME Shell extension that draws what FlexFlyout sends |
-| macOS | Future |
+| macOS | Maybe later |
+
+The CI builds the ARM64 versions on ARM64 machines and checks that the demo starts and draws. They have not been tried on an ARM64 PC yet: reports are welcome.
 
 ## Installation (Windows 11)
 
@@ -98,11 +103,11 @@ To remove it: turn **Start at login** off (or delete `~/.config/autostart/flexfl
 - **Now playing and playback controls**: the System Media Transport Controls (SMTC) on Windows, MPRIS on Linux
 - **Volume**: Core Audio on Windows, PipeWire / PulseAudio on Linux
 - **UI**: Rust and [egui](https://github.com/emilk/egui), with the system's fonts: titles in any script it has fonts for (Korean, Chinese, Thai…) show in them
-- **Languages**: English and Japanese first, on top of a translation mechanism that makes adding more languages easy
+- **Languages**: English and Japanese; the texts are in [Fluent](https://projectfluent.org) files, so more can be added
 
 ## Background
 
-On Windows 10, the volume flyout also showed the current track with playback controls. Windows 11 dropped that part. The third-party replacements either stopped working on recent Windows 11 builds or give little control over size and placement, and none of them run on Linux desktops. FlexFlyout aims to fill both gaps.
+On Windows 10, the volume flyout also showed the current track with playback controls. Windows 11 dropped that part. The third-party replacements either stopped working on recent Windows 11 builds or give little control over size and placement, and none of them run on Linux desktops. FlexFlyout is a flyout you can size and place freely, on both.
 
 ## Code signing policy
 
