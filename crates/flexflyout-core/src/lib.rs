@@ -30,7 +30,7 @@ pub enum PlaybackStatus {
 }
 
 /// What is playing right now.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct NowPlaying {
     /// Track title.
     pub title: String,
@@ -70,12 +70,13 @@ impl NowPlaying {
     }
 
     /// Where playback is at `now`: the position the player last reported,
-    /// moved on by the time since then while playing (players report it only
-    /// now and then). `None` without a timeline.
+    /// moved on by the time since then while playing, at the player's speed
+    /// (players report it only now and then). `None` without a timeline.
     pub fn position_at(&self, now: Instant) -> Option<Duration> {
         let timeline = self.timeline?;
         let position = if self.status == PlaybackStatus::Playing {
-            timeline.position + now.saturating_duration_since(timeline.updated)
+            let since = now.saturating_duration_since(timeline.updated);
+            timeline.position + since.mul_f32(timeline.rate)
         } else {
             timeline.position
         };
@@ -114,8 +115,46 @@ impl Change {
     }
 }
 
+/// [`Change::between`] for a stream of reports, which leaves out what is
+/// not news: when the followed player changes to one that is not playing
+/// (the one before was closed, say), its track is an old one. It counts as
+/// new only once it plays.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// Whether the track shown has not been announced for that reason.
+    held_back: bool,
+}
+
+impl Changes {
+    /// What changed from `old` to `new`; `switched` when they come from
+    /// different players.
+    pub fn next(
+        &mut self,
+        old: Option<&NowPlaying>,
+        new: Option<&NowPlaying>,
+        switched: bool,
+    ) -> Change {
+        let playing = new.is_some_and(|track| track.status == PlaybackStatus::Playing);
+        match Change::between(old, new) {
+            Change::NewTrack if switched && !playing => {
+                self.held_back = true;
+                Change::Other
+            }
+            Change::NewTrack => {
+                self.held_back = false;
+                Change::NewTrack
+            }
+            Change::PlayPause if self.held_back && playing => {
+                self.held_back = false;
+                Change::NewTrack
+            }
+            change => change,
+        }
+    }
+}
+
 /// Position and length of the current track.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timeline {
     /// The position the player reported.
     pub position: Duration,
@@ -126,6 +165,20 @@ pub struct Timeline {
     pub length: Duration,
     /// Whether the player accepts [`Command::Seek`].
     pub seekable: bool,
+    /// How fast it plays: 1.0 is the normal speed (see [`playback_rate`]).
+    pub rate: f32,
+}
+
+/// Longest track taken as one with an end. Some players give a live stream
+/// the largest number there is as its length.
+pub const MAX_TRACK_LENGTH: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// The speed a player reports, or the normal one when it reports none or
+/// one that makes no sense for a playing track (zero while paused, say).
+pub fn playback_rate(reported: Option<f64>) -> f32 {
+    reported
+        .filter(|rate| rate.is_finite() && *rate > 0.0 && *rate <= 100.0)
+        .map_or(1.0, |rate| rate as f32)
 }
 
 /// What the player repeats.
@@ -185,17 +238,19 @@ pub struct Player {
 /// Volume of the default output device.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Volume {
-    /// Level from 0.0 to 1.0 (the scalar the OS reports).
+    /// Level from 0.0 to 1.0 (the scalar the OS reports); on Linux it can
+    /// be over 1.0.
     pub level: f32,
     /// Whether the output is muted (the level is kept while muted).
     pub muted: bool,
 }
 
 impl Volume {
-    /// Level as a whole percentage (0 to 100), rounded like the OS shows it.
+    /// Level as a whole percentage, rounded like the OS shows it. Over 100
+    /// where the desktop lets the volume go there (Linux).
     pub fn percent(&self) -> u8 {
-        // Clamp first: drivers occasionally report values slightly out of range.
-        (self.level.clamp(0.0, 1.0) * 100.0).round() as u8
+        // Converting to `u8` keeps it within 0 to 255.
+        (self.level * 100.0).round() as u8
     }
 }
 
@@ -254,7 +309,9 @@ mod tests {
         assert_eq!(percent(1.0), 100);
         // Out-of-range values from a driver must not wrap around.
         assert_eq!(percent(-0.1), 0);
-        assert_eq!(percent(1.2), 100);
+        assert_eq!(percent(1.0001), 100);
+        assert_eq!(percent(1.2), 120);
+        assert_eq!(percent(9.0), 255);
     }
 
     #[test]
@@ -267,6 +324,7 @@ mod tests {
                 updated,
                 length: Duration::from_secs(60),
                 seekable: true,
+                rate: 1.0,
             }),
             ..NowPlaying::default()
         };
@@ -335,5 +393,71 @@ mod tests {
             seen.push(mode);
         }
         assert_eq!(seen, [RepeatMode::List, RepeatMode::Track, RepeatMode::Off]);
+    }
+
+    #[test]
+    fn the_position_moves_at_the_players_speed() {
+        let start = Instant::now();
+        let mut track = NowPlaying {
+            status: PlaybackStatus::Playing,
+            timeline: Some(Timeline {
+                position: Duration::from_secs(10),
+                updated: start,
+                length: Duration::from_secs(100),
+                seekable: true,
+                rate: 2.0,
+            }),
+            ..NowPlaying::default()
+        };
+        let later = start + Duration::from_secs(5);
+        assert_eq!(track.position_at(later), Some(Duration::from_secs(20)));
+        track.status = PlaybackStatus::Paused;
+        assert_eq!(track.position_at(later), Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_speed_that_makes_no_sense_is_the_normal_one() {
+        assert_eq!(playback_rate(Some(1.5)), 1.5);
+        for bad in [None, Some(0.0), Some(-1.0), Some(f64::NAN), Some(1e9)] {
+            assert_eq!(playback_rate(bad), 1.0, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_paused_track_of_another_player_is_news_once_it_plays() {
+        let track = |title: &str, status| NowPlaying {
+            title: title.into(),
+            status,
+            ..NowPlaying::default()
+        };
+        use PlaybackStatus::{Paused, Playing};
+        let (first, idle) = (track("A", Playing), track("B", Paused));
+        let mut changes = Changes::default();
+        // The player closed; another one has a paused track.
+        assert_eq!(changes.next(Some(&first), Some(&idle), true), Change::Other);
+        let resumed = track("B", Playing);
+        assert_eq!(
+            changes.next(Some(&idle), Some(&resumed), false),
+            Change::NewTrack
+        );
+        // Announced once: pausing and resuming it is no news.
+        assert_eq!(
+            changes.next(Some(&resumed), Some(&idle), false),
+            Change::PlayPause
+        );
+        assert_eq!(
+            changes.next(Some(&idle), Some(&resumed), false),
+            Change::PlayPause
+        );
+        // Another player that plays, and the next track of the same one
+        // (paused or not), are news at once.
+        assert_eq!(
+            changes.next(Some(&resumed), Some(&first), true),
+            Change::NewTrack
+        );
+        assert_eq!(
+            changes.next(Some(&first), Some(&idle), false),
+            Change::NewTrack
+        );
     }
 }

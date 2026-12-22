@@ -18,7 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use flexflyout_core::{
-    Change, Command, Cover, NowPlaying, PlaybackStatus, Player, RepeatMode, Timeline,
+    Change, Changes, Command, Cover, MAX_TRACK_LENGTH, NowPlaying, PlaybackStatus, Player,
+    RepeatMode, Timeline, playback_rate,
 };
 use windows::ApplicationModel::AppInfo;
 use windows::Foundation::{DateTime, TypedEventHandler};
@@ -38,6 +39,13 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
 /// How long to wait for more events after the first one.
 const SETTLE: Duration = Duration::from_millis(120);
+/// The longest to wait for more of them in all.
+const MAX_SETTLE: Duration = Duration::from_millis(500);
+
+/// How long to wait before trying again when the players cannot be
+/// followed: twice as long each time, up to the maximum.
+const RECONNECT_MIN: Duration = Duration::from_secs(1);
+const RECONNECT_MAX: Duration = Duration::from_secs(30);
 
 /// How long to wait before reading a track again that could not be read
 /// (a player still setting up a new track answers "not ready"), and how
@@ -116,8 +124,13 @@ pub fn spawn(
     let spawned = std::thread::Builder::new()
         .name("media".into())
         .spawn(move || {
-            if let Err(err) = run(choice, &sink, &players, &requests, &received) {
-                log::error!("the media player cannot be followed: {err:#}");
+            let mut choice = choice;
+            let mut wait = RECONNECT_MIN;
+            // Windows may not be ready yet right after signing in.
+            while let Err(err) = run(&mut choice, &sink, &players, &requests, &received) {
+                log::error!("the media player cannot be followed: {err:#}; trying again");
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(RECONNECT_MAX);
             }
         });
     if let Err(err) = spawned {
@@ -149,7 +162,7 @@ impl Drop for Current {
 
 /// Follows the player until the app ends.
 fn run(
-    mut choice: Option<String>,
+    choice: &mut Option<String>,
     sink: &Sink,
     players_sink: &PlayersSink,
     requests: &Sender<Request>,
@@ -184,6 +197,7 @@ fn run(
     });
     log::info!("now playing: {track:?}");
     sink(track.clone(), Change::Other);
+    let mut changes = Changes::default();
     // Failed reads in a row, for giving up after a few.
     let mut failed = 0;
 
@@ -194,12 +208,14 @@ fn run(
         // Gather what arrives meanwhile; carry out commands at once.
         let (mut session, mut properties, mut playback) = (false, false, false);
         let mut next = Some(first);
+        // A player that reports all the time must not keep this waiting.
+        let settled = Instant::now() + MAX_SETTLE;
         while let Some(request) = next.take() {
             match request {
                 Request::SessionChanged | Request::SessionsChanged => session = true,
                 Request::Choose(chosen) => {
                     log::info!("player chosen: {chosen:?}");
-                    choice = chosen;
+                    *choice = chosen;
                     session = true;
                 }
                 Request::PropertiesChanged => properties = true,
@@ -212,13 +228,18 @@ fn run(
                     playback = true;
                 }
             }
-            next = match received.recv_timeout(SETTLE) {
+            let wait = SETTLE.min(settled.saturating_duration_since(Instant::now()));
+            if wait.is_zero() {
+                break;
+            }
+            next = match received.recv_timeout(wait) {
                 Ok(request) => Some(request),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             };
         }
 
+        let followed = current_id(current.as_ref());
         if session {
             current = subscribe(&manager, choice.as_deref(), requests);
             let now = (players(&manager, &mut names), current_id(current.as_ref()));
@@ -250,6 +271,8 @@ fn run(
                     retry_later(requests);
                 } else {
                     log::warn!("cannot read the track: {err}");
+                    // The next event gets its own attempts.
+                    failed = 0;
                 }
                 continue;
             }
@@ -257,7 +280,8 @@ fn run(
         if new == track {
             continue;
         }
-        let change = Change::between(track.as_ref(), new.as_ref());
+        let switched = followed != current_id(current.as_ref());
+        let change = changes.next(track.as_ref(), new.as_ref(), switched);
         // The position changes on every seek and with some players every
         // second: not worth a line of its own.
         if change != Change::Other || !same_but_timeline(track.as_ref(), new.as_ref()) {
@@ -447,6 +471,8 @@ struct Playback {
     repeat: Option<RepeatMode>,
     shuffle: Option<bool>,
     seekable: bool,
+    /// The speed it plays at.
+    rate: f32,
 }
 
 /// Reads the playback state; the repeat mode and shuffle only where the
@@ -487,12 +513,16 @@ fn read_playback(session: &Session) -> Playback {
         repeat,
         shuffle,
         seekable: enabled(|c| c.IsPlaybackPositionEnabled()),
+        rate: playback_rate(
+            info.as_ref()
+                .and_then(|info| info.PlaybackRate().and_then(|rate| rate.Value()).ok()),
+        ),
     }
 }
 
 /// Reads the position and the length of the track, if the player tells
 /// them (a live stream has no length).
-fn read_timeline(session: &Session, seekable: bool) -> Option<Timeline> {
+fn read_timeline(session: &Session, seekable: bool, rate: f32) -> Option<Timeline> {
     let timeline = session.GetTimelineProperties().ok()?;
     let start = timeline.StartTime().ok()?.Duration;
     let end = timeline.EndTime().ok()?.Duration;
@@ -500,7 +530,10 @@ fn read_timeline(session: &Session, seekable: bool) -> Option<Timeline> {
     if end <= start {
         return None;
     }
-    let length = duration_from_ticks(end - start);
+    let length = duration_from_ticks(end.saturating_sub(start));
+    if length > MAX_TRACK_LENGTH {
+        return None;
+    }
     // The player reports the position as of some moment, which can be a
     // while ago; a date that makes no sense counts as now.
     let now = Instant::now();
@@ -516,6 +549,7 @@ fn read_timeline(session: &Session, seekable: bool) -> Option<Timeline> {
         updated,
         length,
         seekable,
+        rate,
     })
 }
 
@@ -564,8 +598,9 @@ fn read_track(
         repeat,
         shuffle,
         seekable,
+        rate,
     } = read_playback(session);
-    let timeline = read_timeline(session, seekable);
+    let timeline = read_timeline(session, seekable, rate);
     if let Some(known) = known {
         return Ok(Some(NowPlaying {
             status,

@@ -69,6 +69,7 @@ pub fn spawn(cycles: u32, send: impl Fn(Message) + Send + 'static) {
                         updated: Instant::now(),
                         length: Duration::from_secs(210 + 200 * n as u64),
                         seekable: true,
+                        rate: 1.0,
                     }),
                     repeat: (n < 2).then_some(if n == 0 {
                         RepeatMode::List

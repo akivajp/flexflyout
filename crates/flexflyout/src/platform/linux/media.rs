@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use flexflyout_core::{
-    Change, Command, Cover, NowPlaying, PlaybackStatus, Player, RepeatMode, Timeline,
+    Change, Changes, Command, Cover, MAX_TRACK_LENGTH, NowPlaying, PlaybackStatus, Player,
+    RepeatMode, Timeline, playback_rate,
 };
 use zbus::MatchRule;
 use zbus::blocking::{Connection, MessageIterator, Proxy};
@@ -38,6 +39,10 @@ const MAX_COVER_SIDE: u32 = 320;
 
 /// Largest cover art file read or downloaded.
 const MAX_COVER_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How long a player may take to answer. One that hangs (or is stopped)
+/// keeps its place on the bus, and must not hold up the others.
+const ANSWER: Duration = Duration::from_secs(1);
 
 /// The prefix of the players' bus names.
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -117,6 +122,14 @@ struct Current {
     proxy: Proxy<'static>,
 }
 
+/// Connects to the session bus, with a limit on how long a player may take
+/// to answer (zbus waits forever by default).
+fn connect() -> zbus::Result<Connection> {
+    zbus::blocking::connection::Builder::session()?
+        .method_timeout(ANSWER)
+        .build()
+}
+
 /// Follows the players until the app ends.
 fn run(
     mut choice: Option<String>,
@@ -125,7 +138,7 @@ fn run(
     requests: &Sender<Request>,
     received: &Receiver<Request>,
 ) -> anyhow::Result<()> {
-    let connection = Connection::session().context("no D-Bus session bus")?;
+    let connection = connect().context("no D-Bus session bus")?;
     watch(
         &connection,
         MatchRule::builder()
@@ -162,12 +175,17 @@ fn run(
 
     let mut covers = CoverCache::new(requests.clone());
     let mut active: Option<String> = None;
+    // Whether each player (by its unique name) was playing when it last
+    // changed something, and the names the players give themselves.
+    let mut was_playing: HashMap<String, bool> = HashMap::new();
+    let mut names = HashMap::new();
+    let mut changes = Changes::default();
     let mut current = pick(&connection, None, None, choice.as_deref());
     let mut track = current.as_ref().and_then(|c| read_track(c, &mut covers));
     log::info!("now playing: {track:?}");
     sink(track.clone(), Change::Other);
     let mut listed = (
-        players(&connection),
+        players(&connection, &mut names),
         current.as_ref().map(|c| player_id(&c.name).to_owned()),
     );
     players_sink(listed.0.clone(), listed.1.clone());
@@ -181,8 +199,12 @@ fn run(
         while let Some(request) = next.take() {
             match request {
                 Request::Changed(sender) => {
-                    // A player that starts playing becomes the current one.
-                    if playing(&connection, &sender) {
+                    // A player that starts playing becomes the current one;
+                    // one that played already and changed something else
+                    // (its volume, its track) does not take over.
+                    let now = playing(&connection, &sender);
+                    let before = was_playing.insert(sender.clone(), now);
+                    if now && before != Some(true) {
                         active = Some(sender);
                     }
                     changed = true;
@@ -222,7 +244,8 @@ fn run(
             current.as_ref().map(|c| c.name.as_str()),
             choice.as_deref(),
         );
-        if chosen.as_ref().map(|c| &c.name) != current.as_ref().map(|c| &c.name) {
+        let switched = chosen.as_ref().map(|c| &c.name) != current.as_ref().map(|c| &c.name);
+        if switched {
             log::info!(
                 "current player: {}",
                 chosen.as_ref().map_or("none", |c| c.name.as_str())
@@ -230,7 +253,7 @@ fn run(
         }
         current = chosen;
         let now = (
-            players(&connection),
+            players(&connection, &mut names),
             current.as_ref().map(|c| player_id(&c.name).to_owned()),
         );
         if now != listed {
@@ -241,7 +264,7 @@ fn run(
         if new == track {
             continue;
         }
-        let change = Change::between(track.as_ref(), new.as_ref());
+        let change = changes.next(track.as_ref(), new.as_ref(), switched);
         if change != Change::Other {
             log::info!("now playing ({change:?}): {new:?}");
         }
@@ -314,10 +337,25 @@ fn playing(connection: &Connection, name: &str) -> bool {
 
 /// A player's ID from its bus name: the part after the prefix, without an
 /// instance ("org.mpris.MediaPlayer2.chromium.instance123" → "chromium"),
-/// which stays the same from run to run.
+/// which stays the same from run to run. Some players use their whole app
+/// ID ("io.bassi.Amberol"), so only the parts at the end that look like an
+/// instance (they say so, or have a number) are left out.
 fn player_id(name: &str) -> &str {
-    let name = name.strip_prefix(PREFIX).unwrap_or(name);
-    name.split('.').next().unwrap_or(name)
+    let mut id = name.strip_prefix(PREFIX).unwrap_or(name);
+    while let Some((rest, last)) = id.rsplit_once('.')
+        && (last.starts_with("instance") || last.contains(|c: char| c.is_ascii_digit()))
+    {
+        id = rest;
+    }
+    id
+}
+
+/// Whether the player at the bus name `name` is the one of the setting
+/// `choice`: its ID, or only the first part of it, which versions up to
+/// 0.12 wrote.
+fn is_choice(name: &str, choice: &str) -> bool {
+    let id = player_id(name);
+    id == choice || id.split('.').next() == Some(choice)
 }
 
 /// The players' bus names.
@@ -337,23 +375,31 @@ fn player_names(connection: &Connection) -> Vec<String> {
 }
 
 /// The players there are (one per ID), with the names they give
-/// themselves (their `Identity`).
-fn players(connection: &Connection) -> Vec<Player> {
+/// themselves (their `Identity`), asked for once per bus name and kept in
+/// `known`.
+fn players(connection: &Connection, known: &mut HashMap<String, String>) -> Vec<Player> {
     let mut players: Vec<Player> = Vec::new();
-    for name in player_names(connection) {
+    let names = player_names(connection);
+    known.retain(|name, _| names.contains(name));
+    for name in names {
         let id = player_id(&name).to_owned();
         if players.iter().any(|player| player.id == id) {
             continue;
         }
-        let identity = zbus::blocking::proxy::Builder::<Proxy<'_>>::new(connection)
-            .destination(name.clone())
-            .and_then(|builder| builder.path(PATH))
-            .and_then(|builder| builder.interface("org.mpris.MediaPlayer2"))
-            .and_then(|builder| builder.cache_properties(CacheProperties::No).build())
-            .and_then(|proxy| proxy.get_property::<String>("Identity"))
-            .ok()
-            .filter(|identity| !identity.trim().is_empty());
-        let name = identity.unwrap_or_else(|| id.clone());
+        let name = known
+            .entry(name)
+            .or_insert_with_key(|name| {
+                zbus::blocking::proxy::Builder::<Proxy<'_>>::new(connection)
+                    .destination(name.clone())
+                    .and_then(|builder| builder.path(PATH))
+                    .and_then(|builder| builder.interface("org.mpris.MediaPlayer2"))
+                    .and_then(|builder| builder.cache_properties(CacheProperties::No).build())
+                    .and_then(|proxy| proxy.get_property::<String>("Identity"))
+                    .ok()
+                    .filter(|identity| !identity.trim().is_empty())
+                    .unwrap_or_else(|| id.clone())
+            })
+            .clone();
         players.push(Player { id, name });
     }
     // In a steady order: the bus lists names in no particular one.
@@ -364,8 +410,8 @@ fn players(connection: &Connection) -> Vec<Player> {
 /// The players there are now, for a process that does not follow them
 /// (the settings window).
 pub fn list() -> Vec<Player> {
-    match Connection::session() {
-        Ok(connection) => players(&connection),
+    match connect() {
+        Ok(connection) => players(&connection, &mut HashMap::new()),
         Err(err) => {
             log::warn!("cannot list the players: {err}");
             Vec::new()
@@ -375,8 +421,8 @@ pub fn list() -> Vec<Player> {
 
 /// Picks the player to show: among those of the ID `choice` if it is set,
 /// the one that last started playing (`active`, a unique name) if it
-/// still plays, else any that plays, else the one shown before
-/// (`previous`), else any.
+/// still plays, else the one shown before (`previous`) if it plays, else
+/// any that plays, else the one shown before, else any.
 fn pick(
     connection: &Connection,
     active: Option<&str>,
@@ -388,7 +434,7 @@ fn pick(
     };
     let names: Vec<String> = player_names(connection)
         .into_iter()
-        .filter(|name| choice.is_none_or(|choice| player_id(name) == choice))
+        .filter(|name| choice.is_none_or(|choice| is_choice(name, choice)))
         .collect();
     let owner = |name: &str| -> Option<String> {
         let name = zbus::names::BusName::try_from(name).ok()?;
@@ -400,9 +446,11 @@ fn pick(
             .find(|name| owner(name).as_deref() == Some(active))
             .filter(|name| playing(connection, name))
     });
+    let previous_name = previous.and_then(|previous| names.iter().find(|name| *name == previous));
     let name: String = active_name
+        .or_else(|| previous_name.filter(|name| playing(connection, name)))
         .or_else(|| names.iter().find(|name| playing(connection, name)))
-        .or_else(|| previous.and_then(|previous| names.iter().find(|name| *name == previous)))
+        .or(previous_name)
         .or_else(|| names.first())?
         .clone();
     let proxy = player(connection, &name)?;
@@ -438,8 +486,11 @@ fn read_track(current: &Current, covers: &mut CoverCache) -> Option<NowPlaying> 
     let length = metadata.get("mpris:length").and_then(|value| number(value));
     let track_id = track_id(&metadata);
     let seekable = proxy.get_property::<bool>("CanSeek").unwrap_or(false) && track_id.is_some();
-    let timeline = length.filter(|length| *length > 0).map(|length| {
-        let length = Duration::from_micros(length as u64);
+    let length = length
+        .and_then(|length| u64::try_from(length).ok())
+        .map(Duration::from_micros)
+        .filter(|length| !length.is_zero() && *length <= MAX_TRACK_LENGTH);
+    let timeline = length.map(|length| {
         let position = proxy
             .get_property::<i64>("Position")
             .map_or(Duration::ZERO, |micros| {
@@ -450,6 +501,7 @@ fn read_track(current: &Current, covers: &mut CoverCache) -> Option<NowPlaying> 
             updated: Instant::now(),
             length,
             seekable,
+            rate: playback_rate(proxy.get_property::<f64>("Rate").ok()),
         }
     });
     // Players that do not offer these leave the buttons grayed out.
@@ -820,6 +872,19 @@ mod tests {
             "firefox"
         );
         assert_eq!(player_id("org.mpris.MediaPlayer2.mpv"), "mpv");
+        assert_eq!(
+            player_id("org.mpris.MediaPlayer2.kdeconnect.mpris_000001"),
+            "kdeconnect"
+        );
+        // A whole app ID, with and without an instance.
+        for name in ["io.bassi.Amberol", "io.bassi.Amberol.instance7"] {
+            let name = format!("{PREFIX}{name}");
+            assert_eq!(player_id(&name), "io.bassi.Amberol");
+            // As chosen now, and as versions up to 0.12 wrote it.
+            assert!(is_choice(&name, "io.bassi.Amberol"));
+            assert!(is_choice(&name, "io"));
+            assert!(!is_choice(&name, "spotify"));
+        }
     }
 
     #[test]

@@ -1406,6 +1406,7 @@ mod tests {
                 updated: now,
                 length: Duration::from_secs(60),
                 seekable: true,
+                rate: 1.0,
             }),
             repeat: Some(RepeatMode::Off),
             shuffle: Some(false),
