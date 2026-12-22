@@ -25,6 +25,24 @@ pub fn attach_parent() {
     HAS_CONSOLE.store(attached, Ordering::Relaxed);
 }
 
+/// Lets go of the terminal's console: Windows would end this process along
+/// with it (when the terminal is closed, or on Ctrl+C), without bringing
+/// back what it changed. Errors are shown in a message box from now on.
+#[cfg(windows)]
+pub fn detach() {
+    // A debug build has a console of its own, which shows its output.
+    if !cfg!(debug_assertions) && HAS_CONSOLE.swap(false, Ordering::Relaxed) {
+        // SAFETY: a plain Win32 call.
+        if let Err(err) = unsafe { windows::Win32::System::Console::FreeConsole() } {
+            log::warn!("cannot leave the console: {err}");
+        }
+    }
+}
+
+/// Nothing to do outside Windows: a signal ends the app as Quit does.
+#[cfg(not(windows))]
+pub fn detach() {}
+
 /// Nothing to do outside Windows: stdout and stderr work as usual.
 #[cfg(not(windows))]
 pub fn attach_parent() {}

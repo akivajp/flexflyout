@@ -61,8 +61,9 @@ struct Cli {
     lang: Option<String>,
 
     /// Settings file, written with the defaults if it does not exist
-    /// (default: %APPDATA%\flexflyout\config.toml on Windows, or the
-    /// package's LocalState folder when installed from the Microsoft Store).
+    /// (default: config.toml in %APPDATA%\flexflyout on Windows and in
+    /// ~/.config/flexflyout on Linux; in the package's LocalState folder
+    /// when installed from the Microsoft Store).
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
@@ -91,7 +92,16 @@ struct Cli {
 
 fn main() -> ExitCode {
     console::attach_parent();
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // --help and --version print; a mistake (in a shortcut, say) is told
+        // where it can be seen.
+        Err(err) if !err.use_stderr() => err.exit(),
+        Err(err) => {
+            console::report_error(err.to_string().trim_start_matches("error: ").trim_end());
+            return ExitCode::from(2);
+        }
+    };
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -138,6 +148,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     let (config, first_run) = settings::load_at_start(&config_file);
     let loader = i18n::load(settings::language(cli.lang.as_deref(), &config).as_deref())?;
     let labels = i18n::labels(&loader);
+
+    // What could go wrong before has been told; from here on it runs until
+    // it is closed, whatever becomes of the terminal.
+    console::detach();
 
     #[cfg(any(windows, target_os = "linux"))]
     if cli.settings {
@@ -380,6 +394,11 @@ fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log::error!("panic: {info}");
+        // A panic elsewhere ends that thread only, and the flyout goes on.
+        if std::thread::current().name() != Some("main") {
+            default_hook(info);
+            return;
+        }
         // Leave the system as it was: a hidden volume indicator would stay
         // hidden after the process ends.
         #[cfg(windows)]
