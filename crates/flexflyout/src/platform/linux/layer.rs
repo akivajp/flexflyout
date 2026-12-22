@@ -25,6 +25,10 @@ use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::pointer::{
     AxisScroll, PointerEvent, PointerEventKind, PointerHandler,
 };
+use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+    Shape, WpCursorShapeDeviceV1,
+};
+use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
 use smithay_client_toolkit::seat::relative_pointer::{
     RelativeMotionEvent, RelativePointerHandler, RelativePointerState,
 };
@@ -161,6 +165,15 @@ pub fn rect_on(placement: &Placement, area: (i32, i32)) -> flexflyout_core::layo
         area.1,
     );
     flexflyout_core::layout::PixelRect::from_origin_size(x, y, width, height)
+}
+
+/// How far to move the flyout so that it lies on an output of `area`
+/// (logical size) as a whole; its top-left corner if it is larger.
+pub fn way_inside(placement: &Placement, area: (i32, i32)) -> (i32, i32) {
+    let rect = rect_on(placement, area);
+    let x = rect.left.min(area.0 - rect.width()).max(0);
+    let y = rect.top.min(area.1 - rect.height()).max(0);
+    (x - rect.left, y - rect.top)
 }
 
 /// `placement` moved by `(dx, dy)` logical pixels (where the user dragged
@@ -312,6 +325,38 @@ impl OutputOrder {
     }
 }
 
+/// The shape of the mouse pointer over the flyout (cursor-shape-v1; without
+/// it, the pointer keeps the shape it had before).
+#[derive(Debug, Default)]
+struct Cursor {
+    manager: Option<CursorShapeManager>,
+    /// Sets the shape of the seat's pointer.
+    shape: Option<WpCursorShapeDeviceV1>,
+    /// The serial of the pointer's last entry, which a change must quote.
+    entered: u32,
+    /// The shape set since then.
+    current: Option<Shape>,
+}
+
+impl Cursor {
+    /// Gives the pointer the shape for `icon` (those the panel uses; an
+    /// arrow for the rest).
+    fn set(&mut self, icon: egui::CursorIcon) {
+        let wanted = match icon {
+            egui::CursorIcon::PointingHand => Shape::Pointer,
+            egui::CursorIcon::Move => Shape::Move,
+            _ => Shape::Default,
+        };
+        if let Some(shape) = &self.shape
+            && self.entered != 0
+            && self.current != Some(wanted)
+        {
+            shape.set_shape(self.entered, wanted);
+            self.current = Some(wanted);
+        }
+    }
+}
+
 /// The Wayland side of the flyout.
 pub struct Wayland {
     connection: Connection,
@@ -322,6 +367,8 @@ pub struct Wayland {
     compositor: CompositorState,
     layer_shell: LayerShell,
     pointer: Option<wl_pointer::WlPointer>,
+    /// The shape of the pointer over the flyout.
+    cursor: Cursor,
     /// Relative pointer motion, which moves a dragged flyout (positions on
     /// the surface change as it moves). `None` where the compositor lacks
     /// it: the flyout cannot be dragged then.
@@ -380,6 +427,12 @@ impl Wayland {
             wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display)),
         );
         let relative = RelativePointerState::bind(globals, &queue);
+        let cursor = Cursor {
+            manager: CursorShapeManager::bind(globals, &queue)
+                .inspect_err(|err| log::info!("the pointer keeps its shape: {err}"))
+                .ok(),
+            ..Cursor::default()
+        };
         // Only KDE Plasma has it; the primary output is unknown elsewhere.
         let order_source = globals
             .bind::<KdeOutputOrderV1, _, _>(&queue, 1..=1, ())
@@ -393,6 +446,7 @@ impl Wayland {
             compositor,
             layer_shell,
             pointer: None,
+            cursor,
             relative: Some((relative, None)),
             remainder: (0.0, 0.0),
             instance,
@@ -421,9 +475,14 @@ impl Wayland {
     /// The size (logical pixels) of the output `index`, or else of the one
     /// the flyout is on (or the first one, before it is shown).
     pub fn output_size(&self, index: Option<usize>) -> Option<(i32, i32)> {
+        let entered = || {
+            let entered = self.entered.as_ref()?;
+            // It may have been unplugged since.
+            self.outputs.outputs().find(|output| output == entered)
+        };
         let output = index
             .and_then(|i| self.outputs.outputs().nth(i))
-            .or_else(|| self.entered.clone())
+            .or_else(entered)
             .or_else(|| self.outputs.outputs().next())?;
         self.outputs.info(&output)?.logical_size
     }
@@ -505,12 +564,18 @@ impl Wayland {
         if let Some(mut shown) = self.shown.take() {
             shown.target = None;
             drop(shown);
-            self.pointer_inside = false;
-            self.pressed_at = None;
-            self.dragging = false;
-            self.dragged = (0, 0);
+            self.forget_pointer();
             let _ = self.connection.flush();
         }
+    }
+
+    /// Forgets the pointer and the drag, which belong to the surface that
+    /// is gone.
+    fn forget_pointer(&mut self) {
+        self.pointer_inside = false;
+        self.pressed_at = None;
+        self.dragging = false;
+        self.dragged = (0, 0);
     }
 
     /// Lets the user move the flyout with the left button that is down on
@@ -617,6 +682,15 @@ impl Wayland {
         }
         ctx.set_zoom_factor(self.zoom);
         let output = ctx.run_ui(input, ui);
+        self.cursor.set(output.platform_output.cursor_icon);
+        // Before a frame is asked for: without one, the glyphs of this pass
+        // would otherwise be missing from then on.
+        for (id, deltas) in &output.textures_delta.set {
+            for delta in deltas {
+                gpu.renderer
+                    .update_texture(&gpu.device, &gpu.queue, *id, delta);
+            }
+        }
 
         let frame = match target.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -634,12 +708,6 @@ impl Wayland {
             size_in_pixels: [pixels.0, pixels.1],
             pixels_per_point: output.pixels_per_point,
         };
-        for (id, deltas) in &output.textures_delta.set {
-            for delta in deltas {
-                gpu.renderer
-                    .update_texture(&gpu.device, &gpu.queue, *id, delta);
-            }
-        }
         let jobs = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
         let view = frame
             .texture
@@ -793,7 +861,10 @@ impl LayerShellHandler for Wayland {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
         // The compositor dropped it (its output went away): show it anew
         // next time.
+        // The pointer never leaves a surface that is gone: without this,
+        // the next one would count as under it and never fade out.
         self.shown = None;
+        self.forget_pointer();
     }
 
     fn configure(
@@ -929,6 +1000,11 @@ impl SeatHandler for Wayland {
                             }
                         }
                     }
+                    self.cursor.shape = self
+                        .cursor
+                        .manager
+                        .as_ref()
+                        .map(|manager| manager.get_shape_device(&pointer, queue));
                     self.pointer = Some(pointer);
                 }
                 Err(err) => log::warn!("no mouse pointer: {err}"),
@@ -946,7 +1022,12 @@ impl SeatHandler for Wayland {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            if let Some(shape) = self.cursor.shape.take() {
+                shape.destroy();
+            }
             pointer.release();
+            self.forget_pointer();
+            self.events.push(egui::Event::PointerGone);
         }
     }
 
@@ -974,8 +1055,13 @@ impl PointerHandler for Wayland {
                 event.position.1 as f32 / self.zoom,
             );
             match event.kind {
-                PointerEventKind::Enter { .. } => {
+                PointerEventKind::Enter { serial } => {
                     self.pointer_inside = true;
+                    // Until it is set, the pointer keeps the shape it had
+                    // over the window below (a text cursor, say).
+                    self.cursor.entered = serial;
+                    self.cursor.current = None;
+                    self.cursor.set(egui::CursorIcon::Default);
                     self.events.push(egui::Event::PointerMoved(pos));
                 }
                 PointerEventKind::Leave { .. } => {
@@ -1232,6 +1318,27 @@ mod tests {
         let p = placement(&display(Anchor::BottomLeft), (400, 164), (0, 0), None);
         assert_eq!(p.anchor, A::BOTTOM | A::LEFT);
         assert_eq!(p.margins, (0, 0, 16, 24));
+    }
+
+    #[test]
+    fn a_flyout_off_the_output_is_moved_back_inside() {
+        let area = (1280, 800);
+        let mut far = display(Anchor::BottomRight);
+        far.offset_x = 2000;
+        let p = placement(&far, (400, 164), (0, 0), Some(area));
+        let inside = moved(p, way_inside(&p, area));
+        assert_eq!(rect_on(&inside, area).left, 0);
+        assert_eq!(rect_on(&inside, area).bottom, 800 - 16);
+        // One that lies inside stays where it is.
+        let p = placement(&display(Anchor::Top), (400, 164), (0, 0), Some(area));
+        assert_eq!(way_inside(&p, area), (0, 0));
+        // A larger one keeps its top-left corner in sight.
+        let p = placement(&display(Anchor::Center), (2000, 900), (0, 0), Some(area));
+        let inside = moved(p, way_inside(&p, area));
+        assert_eq!(
+            (rect_on(&inside, area).left, rect_on(&inside, area).top),
+            (0, 0)
+        );
     }
 
     #[test]

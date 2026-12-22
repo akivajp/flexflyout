@@ -67,6 +67,21 @@ pub fn language(command_line: Option<&str>, config: &Config) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether the flyout shows itself when the settings change from `old` to
+/// `new`, as a preview. Not when only the player changed: that is chosen on
+/// the flyout itself, which must not come back for it after it was closed.
+/// Settings read again without a change (from the tray menu) do show it,
+/// as the answer.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub fn worth_showing(old: &Config, new: &Config) -> bool {
+    if old == new {
+        return true;
+    }
+    let mut same_player = new.clone();
+    same_player.general.player.clone_from(&old.general.player);
+    *old != same_player
+}
+
 /// Asks the watching thread to read the settings at once.
 #[derive(Clone, Debug)]
 // Unused where FlexFlyout has no host yet (only Windows and Linux do).
@@ -142,5 +157,21 @@ fn read(path: &Path) -> Option<Config> {
             log::error!("{}: {err}", path.display());
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choosing_a_player_does_not_bring_the_flyout_up() {
+        let old = Config::default();
+        let mut new = old.clone();
+        new.general.player = "spotify".to_owned();
+        assert!(!worth_showing(&old, &new));
+        new.display.offset_x += 1;
+        assert!(worth_showing(&old, &new));
+        assert!(worth_showing(&old, &old));
     }
 }

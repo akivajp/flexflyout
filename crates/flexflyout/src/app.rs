@@ -166,14 +166,22 @@ impl SharedPlacement {
     fn next_rect(&self, mode: Mode) -> Option<PixelRect> {
         let mut placement = self.lock();
         placement.mode = mode;
-        // A place the user dragged the whole flyout to.
+        let monitors = monitor::list();
+        // A place the user dragged the whole flyout to, while the monitor
+        // it is on is still there.
+        if placement
+            .moved_to
+            .is_some_and(|rect| !on_a_monitor(rect, &monitors))
+        {
+            log::info!("the monitor the flyout was dragged to is gone");
+            placement.moved_to = None;
+        }
         if let (Mode::Full, Some(rect)) = (mode, placement.moved_to) {
             placement.rect = Some(rect);
             return Some(rect);
         }
         let display = placement.display(mode);
         let base = placement.size(mode);
-        let monitors = monitor::list();
         let rect = layout::choose_monitor(&monitors, display.monitor, monitor::cursor()).map(|i| {
             let rect = layout::place(&display, &monitors[i], (base.x, base.y));
             match placement.native_osd {
@@ -205,6 +213,15 @@ impl Placement {
             Mode::Compact => self.compact_size,
         }
     }
+}
+
+/// Whether the middle of `rect` is on one of the monitors (it is not once
+/// its monitor was unplugged or got a lower resolution).
+fn on_a_monitor(rect: PixelRect, monitors: &[MonitorArea]) -> bool {
+    let middle = (rect.left + rect.width() / 2, rect.top + rect.height() / 2);
+    monitors
+        .iter()
+        .any(|monitor| monitor.bounds.contains(middle))
 }
 
 /// Moves `rect` on `monitor` out of the way of the Windows volume indicator:
@@ -383,6 +400,17 @@ impl FlyoutApp {
         if !self.window.is_visible() || window::is_moving() {
             return;
         }
+        // Its monitor went away while it was shown (a pinned flyout never
+        // hides): Windows moved it, and it must not be put back out of sight.
+        let (rect, mode) = {
+            let placement = self.placement.lock();
+            (placement.rect, placement.mode)
+        };
+        if rect.is_some_and(|rect| self.window.rect() != Some(rect))
+            && rect.is_some_and(|rect| !on_a_monitor(rect, &monitor::list()))
+        {
+            self.placement.next_rect(mode);
+        }
         let wanted = {
             let placement = self.placement.lock();
             let Some(rect) = placement.rect else {
@@ -465,7 +493,10 @@ fn watch_settings(
     let lang = options.lang.clone();
     let mut language = crate::settings::language(lang.as_deref(), config);
     let show_on_play_pause = Arc::clone(show_on_play_pause);
+    let mut last = config.clone();
     crate::settings::watch(options.config_file.clone(), move |config| {
+        let show = crate::settings::worth_showing(&last, &config);
+        last = config.clone();
         show_on_play_pause.store(config.general.show_on_play_pause, Ordering::Relaxed);
         crate::update::set_enabled(config.general.check_updates);
         let new_language = crate::settings::language(lang.as_deref(), &config);
@@ -490,6 +521,7 @@ fn watch_settings(
         send(Message::Settings {
             config: Box::new(config),
             labels,
+            show,
         });
     })
 }
@@ -530,21 +562,25 @@ fn send(
             placement.lock().mode = chosen;
             true
         }
-        Message::Settings { config, .. } => {
+        Message::Settings { config, show, .. } => {
             let mut placement = placement.lock();
-            let preview = flyout::preview_mode(&placement.new_track, &config.new_track);
+            if *show {
+                placement.mode = flyout::preview_mode(&placement.new_track, &config.new_track);
+            }
             placement.new_track = config.new_track.clone();
             placement.compact_size = compact_size(&config.appearance);
-            placement.mode = preview;
+            // A new place or size puts a dragged flyout there (a remembered
+            // drag comes back here as new settings too).
+            let size = panel_size(&config.appearance);
+            if placement.display != config.display || placement.size != size {
+                placement.moved_to = None;
+            }
             placement.display = config.display.clone();
             placement.native_osd = config.general.native_osd;
             placement.animation = config.timing.animation;
             placement.show_over_fullscreen = config.general.show_over_fullscreen;
-            placement.size = panel_size(&config.appearance);
-            // New settings place the flyout anew (a remembered drag comes
-            // back here as new settings too).
-            placement.moved_to = None;
-            true
+            placement.size = size;
+            *show
         }
         Message::NowPlaying(_)
         | Message::Volume(_)
@@ -587,10 +623,12 @@ impl eframe::App for FlyoutApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let now = Instant::now();
+        let mut asked_to_show = false;
         while let Ok(message) = self.messages.try_recv() {
             match self.state.receive(message, now) {
                 Received::Content => {}
                 Received::Shown { trigger, sent } => {
+                    asked_to_show = true;
                     self.pending = Some((trigger, sent));
                     self.cleared = false;
                     if self.show_via_egui {
@@ -618,6 +656,15 @@ impl eframe::App for FlyoutApp {
                     log::info!("closing");
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+            }
+        }
+
+        // The source's thread showed the window already (see `send`), unless
+        // it saw the one before still up, which was hidden since.
+        if asked_to_show && !self.show_via_egui && !self.window.is_visible() {
+            let rect = self.placement.lock().rect;
+            if let Some(rect) = rect {
+                window::place_from_any_thread(self.window.raw(), rect, true);
             }
         }
 

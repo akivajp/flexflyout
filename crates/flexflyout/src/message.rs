@@ -41,6 +41,9 @@ pub enum Message {
         config: Box<Config>,
         /// The texts again, when the language changed.
         labels: Option<Box<Labels>>,
+        /// Whether to show the flyout with them (see
+        /// [`crate::settings::worth_showing`]).
+        show: bool,
     },
     /// Close the app (Quit in the tray menu, or the end of the demo).
     Quit,

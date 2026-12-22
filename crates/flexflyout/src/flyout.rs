@@ -102,8 +102,8 @@ pub enum Received {
         /// When the message was sent.
         sent: Instant,
     },
-    /// New settings are in use (and the flyout is shown with them); these
-    /// were the settings before.
+    /// New settings are in use (and the flyout is shown with them, unless
+    /// the message said not to); these were the settings before.
     Settings(Box<Config>),
     /// The app is to close.
     Quit,
@@ -198,14 +198,20 @@ impl FlyoutState {
                     None => Received::Content,
                 }
             }
-            Message::Settings { config, labels } => {
+            Message::Settings {
+                config,
+                labels,
+                show,
+            } => {
                 let old = std::mem::replace(&mut self.config, *config);
                 if let Some(labels) = labels {
                     self.labels = *labels;
                 }
                 // Show the panel the change is about with the new settings.
-                let mode = preview_mode(&old.new_track, &self.config.new_track);
-                self.show(mode, now);
+                if show {
+                    let mode = preview_mode(&old.new_track, &self.config.new_track);
+                    self.show(mode, now);
+                }
                 Received::Settings(Box::new(old))
             }
             Message::Quit => Received::Quit,
@@ -303,6 +309,8 @@ impl FlyoutState {
                 // wheel starts from there.
                 if let Some(volume) = &mut self.volume {
                     volume.level = level;
+                    // A sound asked for is one to hear (the host unmutes).
+                    volume.muted &= level <= 0.0;
                 }
                 (!demo).then_some(command)
             }

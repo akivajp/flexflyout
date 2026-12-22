@@ -178,16 +178,19 @@ pub fn run(
     };
     log::info!("outputs: {:?}", host.wayland.output_names());
     native_osd::start(host.state.config.general.native_osd);
-    while !host.exit {
+    let mut result = Ok(());
+    while !host.exit && result.is_ok() {
         let timeout = host.tick();
-        event_loop
+        result = event_loop
             .dispatch(timeout, &mut host)
-            .context("the event loop failed")?;
+            .context("the event loop failed");
         host.wayland.flush();
     }
-    host.wayland.hide();
+    // Also when the compositor went away (it crashed, or ended first at
+    // logout): Plasma's volume popup must not stay hidden.
     native_osd::restore();
-    Ok(())
+    host.wayland.hide();
+    result
 }
 
 impl Host {
@@ -209,7 +212,9 @@ impl Host {
                 }
                 // A remembered drag comes back as new settings, which
                 // place the flyout there now.
-                self.wayland.forget_drag();
+                if self.state.config.display != old.display {
+                    self.wayland.forget_drag();
+                }
             }
             Received::Shown { trigger, sent } => self.pending = Some((trigger, sent)),
             Received::Quit => {
@@ -296,6 +301,12 @@ impl Host {
             );
             placement = layer::moved(placement, (clear.left - rest.left, clear.top - rest.top));
         }
+        // On the output as a whole, also when the offsets were set on a
+        // larger one.
+        if let Some(area) = area {
+            let rest = layer::placement(display, size, (0, 0), Some(area));
+            placement = layer::moved(placement, layer::way_inside(&rest, area));
+        }
         placement
     }
 
@@ -369,6 +380,16 @@ impl Host {
     /// there for this appearance, and from then on if the settings say so.
     fn finish_move(&mut self, dragged: (i32, i32)) {
         log::info!("moved by {dragged:?}");
+        // Dropped partly outside the output, it is remembered where it is
+        // whole.
+        let placement = layer::moved(self.placement(Instant::now()), dragged);
+        let dragged = match self.wayland.output_size(placement.output) {
+            Some(area) => {
+                let (dx, dy) = layer::way_inside(&placement, area);
+                (dragged.0 + dx, dragged.1 + dy)
+            }
+            None => dragged,
+        };
         let config = &self.state.config;
         if !config.display.remember_drag || dragged == (0, 0) {
             return;
@@ -493,7 +514,10 @@ fn watch_settings(
     let lang = options.lang.clone();
     let mut language = crate::settings::language(lang.as_deref(), config);
     let show_on_play_pause = Arc::clone(show_on_play_pause);
+    let mut last = config.clone();
     crate::settings::watch(options.config_file.clone(), move |config| {
+        let show = crate::settings::worth_showing(&last, &config);
+        last = config.clone();
         show_on_play_pause.store(config.general.show_on_play_pause, Ordering::Relaxed);
         crate::update::set_enabled(config.general.check_updates);
         let new_language = crate::settings::language(lang.as_deref(), &config);
@@ -515,6 +539,7 @@ fn watch_settings(
         let _ = sender.send(Message::Settings {
             config: Box::new(config),
             labels,
+            show,
         });
     })
 }

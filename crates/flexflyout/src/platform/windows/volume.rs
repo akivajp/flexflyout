@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use flexflyout_core::Volume;
@@ -23,6 +24,11 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::core::{PCWSTR, implement};
+
+/// How long to wait before trying again when the volume cannot be followed:
+/// twice as long each time, up to the maximum.
+const RECONNECT_MIN: Duration = Duration::from_secs(1);
+const RECONNECT_MAX: Duration = Duration::from_secs(30);
 
 /// Receives the volume: once when bound to a device at the start
 /// (`changed` false), then on every change and when bound to another
@@ -68,8 +74,12 @@ pub fn spawn(sink: impl Fn(Volume, bool) + Send + Sync + 'static) -> VolumeContr
     let spawned = std::thread::Builder::new()
         .name("volume".into())
         .spawn(move || {
-            if let Err(err) = run(sink, requests, received) {
-                log::error!("the volume cannot be followed: {err:#}");
+            let mut wait = RECONNECT_MIN;
+            // Windows' audio may not be ready yet right after signing in.
+            while let Err(err) = run(&sink, &requests, &received) {
+                log::error!("the volume cannot be followed: {err:#}; trying again");
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(RECONNECT_MAX);
             }
         });
     if let Err(err) = spawned {
@@ -80,7 +90,11 @@ pub fn spawn(sink: impl Fn(Volume, bool) + Send + Sync + 'static) -> VolumeContr
 
 /// Binds to the default device, again after every change of it, and
 /// carries out the requests, forever.
-fn run(sink: Sink, requests: Sender<Request>, received: Receiver<Request>) -> anyhow::Result<()> {
+fn run(
+    sink: &Sink,
+    requests: &Sender<Request>,
+    received: &Receiver<Request>,
+) -> anyhow::Result<()> {
     // SAFETY: initializes COM for this thread, which lives until the end.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
@@ -90,7 +104,7 @@ fn run(sink: Sink, requests: Sender<Request>, received: Receiver<Request>) -> an
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
             .context("cannot list the audio devices")?;
     let watcher: IMMNotificationClient = DeviceWatcher {
-        device_changed: requests,
+        device_changed: requests.clone(),
     }
     .into();
     // SAFETY: `watcher` stays alive (and registered) as long as this thread.
@@ -100,7 +114,7 @@ fn run(sink: Sink, requests: Sender<Request>, received: Receiver<Request>) -> an
     // Kept alive until the next device change; dropping them stops the
     // notifications for the old device. `None` while there is no output
     // device at all, until one appears.
-    let mut bound = bind_or_log(&enumerator, &sink, false);
+    let mut bound = bind_or_log(&enumerator, sink, false);
     loop {
         let Ok(request) = received.recv() else {
             return Ok(());
@@ -114,15 +128,25 @@ fn run(sink: Sink, requests: Sender<Request>, received: Receiver<Request>) -> an
                 log::info!("the default output device changed");
                 // Show the new device's volume (another pair of headphones
                 // has a volume of its own).
-                bound = bind_or_log(&enumerator, &sink, true);
+                bound = bind_or_log(&enumerator, sink, true);
             }
             Request::SetLevel(level) => {
                 if let Some((endpoint, _)) = &bound {
                     // SAFETY: a plain COM call on the bound device. Windows
                     // reports the change through the callback.
-                    if let Err(err) =
-                        unsafe { endpoint.SetMasterVolumeLevelScalar(level, std::ptr::null()) }
-                    {
+                    let result = unsafe {
+                        endpoint
+                            .SetMasterVolumeLevelScalar(level, std::ptr::null())
+                            .and_then(|()| {
+                                // As Windows' own slider does: a volume asked
+                                // for is one to hear.
+                                if level > 0.0 && endpoint.GetMute()?.as_bool() {
+                                    endpoint.SetMute(false, std::ptr::null())?;
+                                }
+                                Ok(())
+                            })
+                    };
+                    if let Err(err) = result {
                         log::warn!("cannot set the volume: {err}");
                     }
                 }

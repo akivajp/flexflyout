@@ -202,6 +202,19 @@ fn follow(
                     ));
                     if let Err(err) = set {
                         log::warn!("cannot set the volume: {err:#}");
+                    } else if device.volume.muted && level > 0.0 {
+                        // As the desktop's own slider does: a volume asked
+                        // for is one to hear.
+                        let unmuted = pulse.ack(&protocol::Command::SetSinkMute(
+                            protocol::SetDeviceMuteParams {
+                                device_index: None,
+                                device_name: Some(device.name.clone()),
+                                mute: false,
+                            },
+                        ));
+                        if let Err(err) = unmuted {
+                            log::warn!("cannot unmute: {err:#}");
+                        }
                     }
                 }
                 Request::ToggleMute => {
