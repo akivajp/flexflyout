@@ -25,8 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
     RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL,
     SetForegroundWindow, SetTimer, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -394,6 +394,14 @@ unsafe extern "system" fn window_proc(
         // A new taskbar: a fresh start for the attempts.
         FAILED.store(0, Ordering::Release);
         add_icon_or_retry(hwnd);
+        return LRESULT(0);
+    }
+    if message == WM_ENDSESSION && wparam.0 != 0 {
+        // Windows ends the app (an update, or signing out) without going
+        // through Quit: leave the system as it was.
+        log::info!("Windows ends the session or the app: closing");
+        super::native_osd::restore();
+        remove();
         return LRESULT(0);
     }
     // SAFETY: everything else goes to the default procedure.

@@ -39,6 +39,10 @@ pub fn is_kde() -> bool {
     })
 }
 
+/// Plasma's settings as they were before this process hid the popup (what
+/// the note says too, which may not have been written).
+static BEFORE: Mutex<Option<String>> = Mutex::new(None);
+
 /// Where Plasma's volume popup appears on an output of `area` (logical
 /// size), before it has been seen. The panel's room is not known, so the
 /// output's whole height counts.
@@ -99,7 +103,7 @@ fn hide() {
     }
     // The settings as they were, written before the change, so that a kill
     // in between still restores them.
-    let before: String = KEYS
+    let before_text: String = KEYS
         .iter()
         .map(|key| format!("{key}={}\n", read(key)))
         .collect();
@@ -107,23 +111,33 @@ fn hide() {
         if let Some(dir) = note.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(err) = std::fs::write(&note, before) {
+        if let Err(err) = std::fs::write(&note, &before_text) {
             log::warn!("cannot write {}: {err}", note.display());
         }
     }
+    *BEFORE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(before_text);
     if KEYS.iter().all(|key| write(key, false)) {
         log::info!("hid Plasma's volume popup");
     }
 }
 
-/// Puts the settings back as the note says (on, without a note) and
-/// forgets the note.
+/// Puts the settings back as they were, by the note of this process or of
+/// an earlier one, and forgets the note. Without one, nothing was changed
+/// (the user has the popups off already), and nothing is.
 fn show_again() {
     let note_path = note();
-    let before = note_path
-        .as_ref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .unwrap_or_default();
+    let mut known = BEFORE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(before) = known.clone().or_else(|| {
+        note_path
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+    }) else {
+        return;
+    };
     let was_on = |key: &str| {
         !before
             .lines()
@@ -131,6 +145,7 @@ fn show_again() {
     };
     if KEYS.iter().all(|key| write(key, was_on(key))) {
         log::info!("Plasma's volume popup is back");
+        *known = None;
         if let Some(path) = note_path {
             let _ = std::fs::remove_file(path);
         }
