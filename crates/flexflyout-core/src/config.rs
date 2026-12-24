@@ -29,6 +29,10 @@ pub const SCALE_RANGE: (f32, f32) = (0.25, 4.0);
 /// Longest allowed duration of a fade (the hold has no upper limit).
 pub const MAX_FADE_MS: u64 = 10_000;
 
+/// Largest offset, in either direction: far beyond any desktop, and small
+/// enough to calculate with.
+const MAX_OFFSET: i64 = 100_000;
+
 /// All settings.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
@@ -558,12 +562,20 @@ impl Config {
     /// Reads settings from the text of a TOML file.
     pub fn parse(text: &str) -> Result<Loaded, Error> {
         let mut warnings = Vec::new();
-        let deserializer = toml::Deserializer::parse(text).map_err(Error::Parse)?;
+        let mut table: toml::Table = toml::from_str(text).map_err(Error::Parse)?;
+        let clamped = clamp_integers(&mut table, &mut warnings);
         // serde_ignored reports every key that the types above skip.
-        let mut config: Config = serde_ignored::deserialize(deserializer, |path| {
+        let unknown = |path: serde_ignored::Path<'_>| {
             warnings.push(format!("unknown setting `{path}` (ignored)"));
-        })
-        .map_err(Error::Parse)?;
+        };
+        let config = if clamped {
+            serde_ignored::deserialize(table, unknown)
+        } else {
+            // From the text, whose errors say where they are.
+            toml::Deserializer::parse(text)
+                .and_then(|deserializer| serde_ignored::deserialize(deserializer, unknown))
+        };
+        let mut config: Config = config.map_err(Error::Parse)?;
         config.clamp(&mut warnings);
         Ok(Loaded { config, warnings })
     }
@@ -641,13 +653,6 @@ impl Config {
             ));
             appearance.accent = DEFAULT_ACCENT.to_owned();
         }
-        if appearance.corner_radius > MAX_CORNER_RADIUS {
-            warnings.push(format!(
-                "`appearance.corner_radius` = {} is more than {MAX_CORNER_RADIUS}; using {MAX_CORNER_RADIUS}",
-                appearance.corner_radius
-            ));
-            appearance.corner_radius = MAX_CORNER_RADIUS;
-        }
         clamp_f32(
             "new_track.scale",
             &mut self.new_track.scale,
@@ -670,19 +675,47 @@ impl Config {
             Display::default().opacity,
             warnings,
         );
-        let timing = &mut self.timing;
-        for (name, value) in [
-            ("timing.fade_in_ms", &mut timing.fade_in_ms),
-            ("timing.fade_out_ms", &mut timing.fade_out_ms),
-        ] {
-            if *value > MAX_FADE_MS {
-                warnings.push(format!(
-                    "`{name}` = {value} is longer than {MAX_FADE_MS}; using {MAX_FADE_MS}"
-                ));
-                *value = MAX_FADE_MS;
-            }
+    }
+}
+
+/// The whole numbers of the settings, by section and key, with the range
+/// each must be in.
+const INTEGERS: [(&str, &str, i64, i64); 9] = [
+    ("appearance", "corner_radius", 0, MAX_CORNER_RADIUS as i64),
+    ("timing", "fade_in_ms", 0, MAX_FADE_MS as i64),
+    ("timing", "hold_ms", 0, i64::MAX),
+    ("timing", "fade_out_ms", 0, MAX_FADE_MS as i64),
+    ("new_track", "hold_ms", 0, i64::MAX),
+    ("display", "offset_x", -MAX_OFFSET, MAX_OFFSET),
+    ("display", "offset_y", -MAX_OFFSET, MAX_OFFSET),
+    ("new_track", "offset_x", -MAX_OFFSET, MAX_OFFSET),
+    ("new_track", "offset_y", -MAX_OFFSET, MAX_OFFSET),
+];
+
+/// Brings the whole numbers of a settings file into their ranges, with a
+/// warning for each change. Done before the file is taken apart: a number
+/// too large for its type would make the whole file unusable. Returns
+/// whether any was changed.
+fn clamp_integers(table: &mut toml::Table, warnings: &mut Vec<String>) -> bool {
+    let mut changed = false;
+    for (section, key, min, max) in INTEGERS {
+        let Some(toml::Value::Integer(value)) = table
+            .get_mut(section)
+            .and_then(|section| section.get_mut(key))
+        else {
+            continue;
+        };
+        let clamped = (*value).clamp(min, max);
+        if clamped != *value {
+            let side = if *value > max { "more" } else { "less" };
+            warnings.push(format!(
+                "`{section}.{key}` = {value} is {side} than {clamped}; using {clamped}"
+            ));
+            *value = clamped;
+            changed = true;
         }
     }
+    changed
 }
 
 /// Writes the values that differ between `before` and `after` into `text`
@@ -886,6 +919,22 @@ mod tests {
         let loaded = Config::parse("[display]\nopacity = 0.0\n").unwrap();
         assert_eq!(loaded.config.display.opacity, 0.0);
         assert!(loaded.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_whole_number_out_of_range_does_not_spoil_the_file() {
+        let loaded = Config::parse(
+            "[general]\nlanguage = \"ja\"\ntypo = 1\n[appearance]\ncorner_radius = 300\n\
+             [timing]\nhold_ms = -1\n[display]\noffset_x = 99999999999\n",
+        )
+        .unwrap();
+        let config = loaded.config;
+        assert_eq!(config.general.language, "ja");
+        assert_eq!(config.appearance.corner_radius, MAX_CORNER_RADIUS);
+        assert_eq!(config.timing.hold_ms, 0);
+        assert_eq!(i64::from(config.display.offset_x), MAX_OFFSET);
+        // The three numbers and the unknown key.
+        assert_eq!(loaded.warnings.len(), 4, "{:?}", loaded.warnings);
     }
 
     #[test]

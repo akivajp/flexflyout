@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use flexflyout_core::Config;
+use flexflyout_core::config::Error;
 
 /// How often the file is checked for changes.
 const WATCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -26,7 +27,7 @@ pub fn default_file() -> PathBuf {
         return folder.join("config.toml");
     }
     let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .unwrap_or_else(std::env::temp_dir);
@@ -52,8 +53,8 @@ pub fn load_at_start(path: &Path) -> (Config, bool) {
             false
         }
     };
-    let config = read(path).unwrap_or_else(|| {
-        log::warn!("using the default settings");
+    let config = read(path).unwrap_or_else(|err| {
+        log::error!("{}: {err}; using the default settings", path.display());
         Config::default()
     });
     (config, first)
@@ -106,6 +107,8 @@ pub fn watch(path: PathBuf, mut on_change: impl FnMut(Config) + Send + 'static) 
         .name("settings".to_owned())
         .spawn(move || {
             let mut seen = stamp(&path);
+            // Whether the last attempt could not read the file at all.
+            let mut unreadable = false;
             loop {
                 let asked = match requests.recv_timeout(WATCH_INTERVAL) {
                     Ok(()) => true,
@@ -123,10 +126,25 @@ pub fn watch(path: PathBuf, mut on_change: impl FnMut(Config) + Send + 'static) 
                 if !asked && (now.is_none() || now == seen) {
                     continue;
                 }
-                seen = now;
-                if let Some(config) = read(&path) {
-                    log::info!("settings reloaded from {}", path.display());
-                    on_change(config);
+                match read(&path) {
+                    Ok(config) => {
+                        log::info!("settings reloaded from {}", path.display());
+                        (seen, unreadable) = (now, false);
+                        on_change(config);
+                    }
+                    // Another program holds it for a moment (a virus scanner,
+                    // a sync tool): tried again, with one line in the log.
+                    Err(err @ Error::Io(_)) => {
+                        if !unreadable {
+                            log::warn!("{}: {err}; trying again", path.display());
+                        }
+                        unreadable = true;
+                    }
+                    // A mistake in it stays until it is saved again.
+                    Err(err) => {
+                        log::error!("{}: {err}", path.display());
+                        (seen, unreadable) = (now, false);
+                    }
                 }
             }
         });
@@ -143,21 +161,15 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     Some((metadata.modified().ok()?, metadata.len()))
 }
 
-/// Reads the settings and logs every problem; `None` if they are unusable.
-fn read(path: &Path) -> Option<Config> {
-    match Config::load(path) {
-        Ok(loaded) => {
-            for warning in &loaded.warnings {
-                log::warn!("{}: {warning}", path.display());
-            }
-            log::info!("settings: {:?}", loaded.config);
-            Some(loaded.config)
-        }
-        Err(err) => {
-            log::error!("{}: {err}", path.display());
-            None
-        }
+/// Reads the settings and logs what is wrong with them but does not stop
+/// them from being used.
+fn read(path: &Path) -> Result<Config, Error> {
+    let loaded = Config::load(path)?;
+    for warning in &loaded.warnings {
+        log::warn!("{}: {warning}", path.display());
     }
+    log::info!("settings: {:?}", loaded.config);
+    Ok(loaded.config)
 }
 
 #[cfg(test)]
