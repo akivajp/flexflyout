@@ -42,6 +42,7 @@ include breaking changes).
   when something on it changes.
 - Linux, where OpenGL draws the flyout (no Vulkan): unplugging the screen
   it was on no longer freezes FlexFlyout.
+- Linux: a dragged flyout stays in place when the mouse is disconnected.
 - Linux: sharp text at fractional scales (125%, 150%).
 - Linux: a video in a browser with Plasma Browser Integration shows once
   instead of twice, and playerctld is no longer taken for a player.

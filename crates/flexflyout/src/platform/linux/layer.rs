@@ -660,18 +660,18 @@ impl Wayland {
             shown.target = None;
             drop(shown);
             self.forget_pointer();
+            self.forget_drag();
             let _ = self.connection.flush();
         }
     }
 
-    /// Forgets the pointer and the drag, which belong to the surface that
-    /// is gone.
+    /// Forgets the pointer, and ends a drag: the surface or the mouse is
+    /// gone. (Without its mouse, a flyout stays where it was dragged.)
     fn forget_pointer(&mut self) {
         self.pointer_inside = false;
         self.finger = None;
         self.pressed_at = None;
         self.dragging = false;
-        self.dragged = (0, 0);
     }
 
     /// Lets the user move the flyout with the left button that is down on
@@ -728,8 +728,8 @@ impl Wayland {
         let _ = self.connection.flush();
     }
 
-    /// Forgets where the flyout was dragged (the placement settings now
-    /// put it there, or elsewhere).
+    /// Forgets where the flyout was dragged (it is gone, or the placement
+    /// settings now put it there or elsewhere).
     pub fn forget_drag(&mut self) {
         self.dragged = (0, 0);
     }
@@ -981,6 +981,7 @@ impl LayerShellHandler for Wayland {
         // the next one would count as under it and never fade out.
         self.shown = None;
         self.forget_pointer();
+        self.forget_drag();
     }
 
     fn configure(
