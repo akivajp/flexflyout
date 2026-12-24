@@ -67,6 +67,7 @@ pub fn relaunch(min_run: Duration) -> bool {
             // started it (systemd ends what a service leaves behind).
             use std::os::unix::process::CommandExt as _;
             log::warn!("starting again");
+            crate::platform::linux::desktop::clean_environment(&mut command);
             log::logger().flush();
             Err::<std::process::Child, _>(command.exec())
         }

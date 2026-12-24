@@ -334,6 +334,8 @@ pub fn spawn(
     if let Some(lang) = lang {
         command.arg("--lang").arg(lang);
     }
+    #[cfg(target_os = "linux")]
+    crate::platform::linux::desktop::clean_environment(&mut command);
     command.spawn()
 }
 

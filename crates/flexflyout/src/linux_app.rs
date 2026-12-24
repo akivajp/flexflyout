@@ -30,7 +30,8 @@ use crate::platform::linux::{desktop, native_osd, theme, tray};
 /// Distance kept from Plasma's volume popup, in logical pixels.
 const NATIVE_OSD_GAP: i32 = 12;
 
-/// Time between frames while the flyout fades or slides.
+/// Time between frames while the flyout fades or slides, and the least time
+/// between any two.
 const FRAME: Duration = Duration::from_millis(16);
 
 /// How long FlexFlyout must have run to start again when the compositor
@@ -79,6 +80,13 @@ struct Host {
     config_file: PathBuf,
     /// The language given on the command line, for the settings window.
     lang: Option<String>,
+    /// Something came in since the last tick that the flyout may have to
+    /// show.
+    changed: bool,
+    /// When the last tick was.
+    ticked: Option<Instant>,
+    /// When the next tick is due even if nothing comes in.
+    due: Option<Instant>,
 }
 
 /// Runs the flyout until it is asked to quit.
@@ -98,7 +106,12 @@ pub fn run(
     let handle = event_loop.handle();
     handle
         .insert_source(WaylandSource::new(connection, queue), |_, queue, host| {
-            queue.dispatch_pending(&mut host.wayland)
+            // The events of the graphics driver (it shares the connection)
+            // wake the loop too, but are not counted here: each frame
+            // brings some about, and drawing for them would never end.
+            let events = queue.dispatch_pending(&mut host.wayland)?;
+            host.changed |= events > 0;
+            Ok(events)
         })
         .map_err(|err| anyhow::anyhow!("cannot watch the compositor: {err}"))?;
     let (sender, messages) = channel::channel();
@@ -185,12 +198,15 @@ pub fn run(
         pending: None,
         config_file: options.config_file.clone(),
         lang: options.lang.clone(),
+        changed: true,
+        ticked: None,
+        due: None,
     };
     log::info!("outputs: {:?}", host.wayland.output_names());
     native_osd::start(host.state.config.general.native_osd);
     let mut result = Ok(());
     while !host.exit && result.is_ok() {
-        let timeout = host.tick();
+        let timeout = host.tick_if_due();
         result = event_loop
             .dispatch(timeout, &mut host)
             .context("the event loop failed");
@@ -212,6 +228,7 @@ pub fn run(
 impl Host {
     /// Takes in a message from a source.
     fn receive(&mut self, message: Message) {
+        self.changed = true;
         match self.state.receive(message, Instant::now()) {
             Received::Content => {}
             Received::Settings(old) => {
@@ -240,8 +257,22 @@ impl Host {
         }
     }
 
+    /// Ticks if something came in or it is time to. Returns how long the
+    /// event loop may wait for an event before calling again.
+    fn tick_if_due(&mut self) -> Option<Duration> {
+        let now = Instant::now();
+        let mut wait = until_tick(now, self.changed, self.ticked, self.due);
+        if wait == Some(Duration::ZERO) {
+            self.changed = false;
+            self.ticked = Some(now);
+            self.due = self.tick().map(|after| now + after);
+            wait = until_tick(Instant::now(), self.changed, self.ticked, self.due);
+        }
+        wait
+    }
+
     /// Shows, moves, draws or hides the flyout as the timer says. Returns
-    /// how long the event loop may wait for an event before calling again.
+    /// after how long to do it again if nothing comes in until then.
     fn tick(&mut self) -> Option<Duration> {
         let now = Instant::now();
         let mut wake = self.state.keep_alive(now, self.wayland.pointer_inside());
@@ -359,6 +390,8 @@ impl Host {
 
     /// Carries out a control: the flyout's own part, then the platform's.
     fn carry_out(&mut self, command: Command, now: Instant) {
+        // The next frame shows what it changed.
+        self.changed = true;
         let demo = self.controls.is_none();
         let Some(command) = self.state.carry_out(command, now, demo) else {
             return;
@@ -428,6 +461,21 @@ impl Host {
             Err(err) => log::error!("cannot remember the place: {err}"),
         }
     }
+}
+
+/// How long after `now` to tick next: when it is `due`, or at once if
+/// something `changed`, but no sooner than a frame after the last tick
+/// (`ticked`), also when egui asks for the next frame right away. `None`:
+/// not before something comes in.
+fn until_tick(
+    now: Instant,
+    changed: bool,
+    ticked: Option<Instant>,
+    due: Option<Instant>,
+) -> Option<Duration> {
+    let at = if changed { now } else { due? };
+    let earliest = ticked.map_or(now, |ticked| ticked + FRAME);
+    Some(at.max(earliest).saturating_duration_since(now))
 }
 
 /// Starts following the players, the volume and (on KDE Plasma) the keys.
@@ -565,4 +613,36 @@ fn watch_settings(
             show,
         });
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn ticks_for_what_came_in_or_is_due() {
+        let now = Instant::now();
+        // The very first tick.
+        assert_eq!(until_tick(now, true, None, None), Some(Duration::ZERO));
+        let last = Some(now - 100 * MS);
+        // Nothing came in: only what is due, if anything.
+        assert_eq!(until_tick(now, false, last, None), None);
+        let due = Some(now + 50 * MS);
+        assert_eq!(until_tick(now, false, last, due), Some(50 * MS));
+        assert_eq!(until_tick(now, false, last, last), Some(Duration::ZERO));
+        // Something came in: at once, whatever is due.
+        assert_eq!(until_tick(now, true, last, due), Some(Duration::ZERO));
+        assert_eq!(until_tick(now, true, last, None), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn never_ticks_twice_within_a_frame() {
+        let now = Instant::now();
+        let last = Some(now - 6 * MS);
+        let rest = Some(FRAME - 6 * MS);
+        assert_eq!(until_tick(now, true, last, None), rest);
+        assert_eq!(until_tick(now, false, last, Some(now)), rest);
+    }
 }

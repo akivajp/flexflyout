@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context as _;
 
@@ -18,9 +19,37 @@ pub fn open_url(url: &str) {
     open(url.as_ref());
 }
 
+/// Mesa's setting for whether drawing waits for the screen.
+const VBLANK_MODE: &str = "vblank_mode";
+
+/// Whether `never_wait_for_frames` made that setting.
+static VBLANK_SET: AtomicBool = AtomicBool::new(false);
+
+/// Has Mesa's OpenGL (used where there is no Vulkan) never wait for the
+/// compositor to ask for the next frame. It may not ask for a while (the
+/// screen is off), or ever (the flyout's screen was unplugged), and the
+/// whole event loop would wait with it. wgpu offers no such choice for
+/// OpenGL. A value the user set stays. Call it before other threads start.
+pub fn never_wait_for_frames() {
+    if std::env::var_os(VBLANK_MODE).is_none() {
+        // SAFETY: called at the start, before any thread that could read the
+        // environment meanwhile.
+        unsafe { std::env::set_var(VBLANK_MODE, "0") };
+        VBLANK_SET.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Keeps what this program set for itself from `command`.
+pub fn clean_environment(command: &mut Command) -> &mut Command {
+    if VBLANK_SET.load(Ordering::Relaxed) {
+        command.env_remove(VBLANK_MODE);
+    }
+    command
+}
+
 /// Hands `target` to xdg-open, without waiting for it.
 fn open(target: &std::ffi::OsStr) {
-    match Command::new("xdg-open").arg(target).spawn() {
+    match clean_environment(Command::new("xdg-open").arg(target)).spawn() {
         // Reap it in the background so that it does not linger as a zombie.
         Ok(mut child) => {
             let _ = std::thread::Builder::new()

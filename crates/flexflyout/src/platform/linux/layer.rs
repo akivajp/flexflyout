@@ -939,7 +939,8 @@ fn configure_target(shown: &mut Shown, gpu: &Gpu) {
     // Never wait for the compositor's frame callback (FIFO does): it may
     // not come for a while (the surface moving, an occluded output), and
     // waiting would stall the whole event loop. The flyout draws only
-    // when something changed anyway.
+    // when something changed anyway. OpenGL has FIFO only; there,
+    // `desktop::never_wait_for_frames` sees to it.
     let present_mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate]
         .into_iter()
         .find(|mode| capabilities.present_modes.contains(mode))

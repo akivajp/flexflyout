@@ -183,6 +183,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     if cli.settings {
         return settings_window::run(config_file, cli.lang);
     }
+    #[cfg(target_os = "linux")]
+    platform::linux::desktop::never_wait_for_frames();
     #[cfg(any(windows, target_os = "linux"))]
     start_update_check(&cli, &config);
     #[cfg(windows)]

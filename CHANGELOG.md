@@ -38,6 +38,10 @@ include breaking changes).
 - Windows: the volume is followed again once an output device is back, the
   keys and the players also after Windows dropped them, and a player that
   does not answer no longer holds up the others.
+- Linux: the flyout no longer draws all the time while it is shown, only
+  when something on it changes.
+- Linux, where OpenGL draws the flyout (no Vulkan): unplugging the screen
+  it was on no longer freezes FlexFlyout.
 - Linux: sharp text at fractional scales (125%, 150%).
 - Linux: a video in a browser with Plasma Browser Integration shows once
   instead of twice, and playerctld is no longer taken for a player.
