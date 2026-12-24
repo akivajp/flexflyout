@@ -47,6 +47,9 @@ pub struct Options {
     /// The very first start (no settings file yet): opens the settings
     /// window too when the flyout shows at the start (`crate::greet`).
     pub first_run: bool,
+    /// Started again by itself after a failure: does not show the flyout
+    /// at the start.
+    pub relaunched: bool,
     /// Show the window with egui's viewport command instead of Win32.
     pub show_via_egui: bool,
 }
@@ -350,12 +353,14 @@ impl FlyoutApp {
                 None
             }
             None => {
-                crate::greet(
-                    options.first_run,
-                    options.config_file.clone(),
-                    options.lang.clone(),
-                    send.clone(),
-                );
+                if !options.relaunched {
+                    crate::greet(
+                        options.first_run,
+                        options.config_file.clone(),
+                        options.lang.clone(),
+                        send.clone(),
+                    );
+                }
                 Some(start_sources(
                     send,
                     show_on_play_pause,

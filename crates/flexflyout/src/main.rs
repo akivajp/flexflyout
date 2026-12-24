@@ -88,6 +88,11 @@ struct Cli {
     /// version were running (to try the update notice).
     #[arg(long, hide = true, value_name = "VERSION")]
     check_update_as: Option<String>,
+
+    /// Set when FlexFlyout started itself again after a failure (see
+    /// `instance::relaunch`).
+    #[arg(long, hide = true)]
+    relaunched: bool,
 }
 
 fn main() -> ExitCode {
@@ -102,15 +107,36 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        instance::started();
+        if cli.relaunched {
+            std::thread::sleep(RELAUNCH_DELAY);
+        }
+    }
+    let relaunched = cli.relaunched;
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             log::error!("{err:#}");
-            console::report_error(&format!("{err:#}"));
+            // Started again by itself, most likely at the end of the
+            // session (the compositor went away for good): nobody asked.
+            if !relaunched {
+                console::report_error(&format!("{err:#}"));
+            }
             ExitCode::FAILURE
         }
     }
 }
+
+/// How long a process that took over from a failed one waits before it
+/// starts: a graphics driver being replaced, say, takes a moment.
+#[cfg(any(windows, target_os = "linux"))]
+const RELAUNCH_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long the app must have run for a panic to start it again.
+#[cfg(any(windows, target_os = "linux"))]
+const MIN_RUN: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Sets up logging and the translations, then hands over to the host.
 fn run(cli: Cli) -> anyhow::Result<()> {
@@ -171,6 +197,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 demo: cli.demo.then_some(cli.cycles),
                 show_via_egui: cli.show_via_egui,
                 first_run,
+                relaunched: cli.relaunched,
             },
         )
     }
@@ -185,6 +212,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 lang: cli.lang,
                 demo: cli.demo.then_some(cli.cycles),
                 first_run,
+                relaunched: cli.relaunched,
             },
         )
     }
@@ -390,6 +418,11 @@ fn init_logging(path: &std::path::Path) -> anyhow::Result<()> {
 
 /// Logs panics, which would otherwise vanish in a GUI-subsystem process,
 /// and leaves the system as it was before the process ends.
+///
+/// A panic of the main thread ends the app, and the usual one is not its
+/// own fault: once the graphics device is lost (a driver update or reset, a
+/// GPU unplugged), egui's renderer panics at the next frame. A new process
+/// takes over then, with a new device.
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -409,6 +442,15 @@ fn install_panic_hook() {
         #[cfg(target_os = "linux")]
         platform::linux::native_osd::restore();
         default_hook(info);
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            if !instance::relaunch(MIN_RUN) {
+                console::report_error(&format!("FlexFlyout stopped working: {info}"));
+            }
+            // Unwinding through the window's code could only fail again.
+            log::logger().flush();
+            std::process::exit(1);
+        }
     }));
 }
 

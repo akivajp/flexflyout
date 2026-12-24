@@ -33,6 +33,11 @@ const NATIVE_OSD_GAP: i32 = 12;
 /// Time between frames while the flyout fades or slides.
 const FRAME: Duration = Duration::from_millis(16);
 
+/// How long FlexFlyout must have run to start again when the compositor
+/// goes away. One that is gone sooner may well have crashed because of
+/// FlexFlyout.
+const MIN_RUN: Duration = Duration::from_secs(10);
+
 /// Options of the Linux host.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -47,6 +52,9 @@ pub struct Options {
     /// The very first start (no settings file yet): opens the settings
     /// window too when the flyout shows at the start (`crate::greet`).
     pub first_run: bool,
+    /// Started again by itself (the compositor had gone away): does not
+    /// show the flyout at the start.
+    pub relaunched: bool,
 }
 
 /// What the flyout's controls act on (not in the demo).
@@ -152,12 +160,14 @@ pub fn run(
             None
         }
         None => {
-            crate::greet(
-                options.first_run,
-                options.config_file.clone(),
-                options.lang.clone(),
-                send.clone(),
-            );
+            if !options.relaunched {
+                crate::greet(
+                    options.first_run,
+                    options.config_file.clone(),
+                    options.lang.clone(),
+                    send.clone(),
+                );
+            }
             Some(start_sources(
                 send,
                 show_on_play_pause,
@@ -189,6 +199,12 @@ pub fn run(
     // Also when the compositor went away (it crashed, or ended first at
     // logout): Plasma's volume popup must not stay hidden.
     native_osd::restore();
+    if result.is_err() && options.demo.is_none() {
+        // KWin comes back after a crash, on the same socket: a new process
+        // waits for it there. (At logout, it finds no socket and ends.)
+        log::error!("the compositor went away: {result:?}");
+        crate::instance::relaunch(MIN_RUN);
+    }
     host.wayland.hide();
     result
 }
