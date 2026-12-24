@@ -7,6 +7,8 @@ include breaking changes).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-24
+
 ### Added
 - Titles and artists too long for the panel scroll while the mouse pointer
   is on it.
@@ -300,7 +302,9 @@ The first release, for Windows 11.
 - English and Japanese.
 - `flexflyout --demo` shows sample tracks.
 
-[Unreleased]: https://github.com/akivajp/flexflyout/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/akivajp/flexflyout/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/akivajp/flexflyout/compare/v0.13.0...v0.14.0
+[0.13.0]: https://github.com/akivajp/flexflyout/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/akivajp/flexflyout/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/akivajp/flexflyout/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/akivajp/flexflyout/compare/v0.10.0...v0.11.0
