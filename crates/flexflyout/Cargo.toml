@@ -63,7 +63,8 @@ egui_system_font_provider = "0.37"
 # The Windows host. The Linux host has its own below (layer-shell, which
 # winit and therefore eframe do not support).
 [target.'cfg(windows)'.dependencies]
-eframe = { version = "0.37", default-features = false, features = ["wgpu"] }
+# `accesskit` lets screen readers read the windows.
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "wgpu"] }
 raw-window-handle = "0.6.2"
 # The same winit as eframe's, for Windows-only window settings that egui
 # does not expose (the drop shadow of undecorated windows).
@@ -111,7 +112,7 @@ async-signal = "0.2"
 futures-lite = "2"
 egui = "0.37"
 # The settings window is a normal window, which winit can make.
-eframe = { version = "0.37", default-features = false, features = ["wgpu", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "wgpu", "wayland", "x11"] }
 egui-wgpu = "0.37"
 # The tray icon (StatusNotifierItem), on the same zbus as MPRIS.
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }

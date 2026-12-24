@@ -82,22 +82,28 @@ pub fn run(config_file: PathBuf, lang: Option<String>) -> anyhow::Result<()> {
 /// Makes the labels and the headings stand out more than egui's defaults
 /// (a dim gray), in both of its themes.
 fn set_style(ctx: &egui::Context) {
-    for (theme, text, strong) in [
+    for (theme, text, strong, chosen) in [
         (
             egui::Theme::Dark,
             egui::Color32::from_gray(205),
             egui::Color32::from_gray(245),
+            egui::Color32::from_rgb(47, 104, 181),
         ),
         (
             egui::Theme::Light,
             egui::Color32::from_gray(50),
             egui::Color32::from_gray(10),
+            egui::Color32::from_rgb(139, 188, 250),
         ),
     ] {
         ctx.style_mut_of(theme, |style| {
             style.visuals.widgets.noninteractive.fg_stroke.color = text;
             // What `RichText::strong` (the headings) uses.
             style.visuals.widgets.active.fg_stroke.color = strong;
+            // The part of a slider up to its knob in the color of what is
+            // chosen, as the flyout's own bars have it.
+            style.visuals.slider_trailing_fill = true;
+            style.visuals.selection.bg_fill = chosen;
             style
                 .text_styles
                 .insert(egui::TextStyle::Heading, egui::FontId::proportional(17.0));
@@ -124,6 +130,9 @@ struct SettingsWindow {
     /// The settings before "Restore the defaults", to take it back until
     /// something else is changed.
     before_defaults: Option<Config>,
+    /// The accent color picked by hand, for when the check box that follows
+    /// the system's is turned off again.
+    own_accent: String,
     /// Whether the window had the focus in the previous frame.
     focused: bool,
     /// The settings as of the previous frame, and when they last changed.
@@ -152,6 +161,7 @@ impl SettingsWindow {
             error: None,
             problem: None,
             before_defaults: None,
+            own_accent: flexflyout_core::config::DEFAULT_ACCENT.to_owned(),
             focused: true,
             previous: Config::default(),
             changed_at: Instant::now(),
@@ -579,7 +589,7 @@ impl SettingsWindow {
         let loader = &self.loader;
         heading(ui, fl!(loader, "settings-general"));
         section_grid("general").show(ui, |ui| {
-            ui.label(fl!(loader, "settings-language"));
+            let label = ui.label(fl!(loader, "settings-language"));
             let language = &mut self.config.general.language;
             let auto = fl!(loader, "settings-language-auto");
             let current = LANGUAGES
@@ -593,7 +603,9 @@ impl SettingsWindow {
                     for (code, name) in LANGUAGES {
                         ui.selectable_value(language, code.to_owned(), name);
                     }
-                });
+                })
+                .response
+                .labelled_by(label.id);
             ui.end_row();
 
             // The system's volume indicator, where it can be avoided or hidden.
@@ -614,7 +626,7 @@ impl SettingsWindow {
 
             // The player to follow: "Auto", the players there are, and
             // the one chosen if it is not running now.
-            ui.label(fl!(loader, "settings-player"));
+            let label = ui.label(fl!(loader, "settings-player"));
             let player = &mut self.config.general.player;
             let auto = fl!(loader, "settings-player-auto");
             let name_of = |id: &str| {
@@ -639,7 +651,9 @@ impl SettingsWindow {
                         let name = name_of(&choice);
                         ui.selectable_value(player, choice, name);
                     }
-                });
+                })
+                .response
+                .labelled_by(label.id);
             ui.end_row();
         });
         ui.checkbox(
@@ -720,15 +734,24 @@ impl SettingsWindow {
             });
             ui.end_row();
             if new_track.show == NewTrackShow::Compact {
-                ui.label(fl!(loader, "settings-new-track-hold"));
+                let name = fl!(loader, "settings-new-track-hold");
+                let label = ui.label(&name);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::DragValue::new(&mut new_track.hold_ms)
                             .range(0..=600_000)
                             .speed(50.0)
                             .suffix(" ms"),
+                    )
+                    .labelled_by(label.id);
+                    steppers(
+                        ui,
+                        loader,
+                        &name,
+                        &mut new_track.hold_ms,
+                        100.0,
+                        0.0..=600_000.0,
                     );
-                    steppers(ui, loader, &mut new_track.hold_ms, 100.0, 0.0..=600_000.0);
                 });
                 ui.end_row();
             }
@@ -761,7 +784,9 @@ impl SettingsWindow {
 
     /// Colors, opacity, corners and the parts of the flyout to show.
     fn appearance(&mut self, ui: &mut egui::Ui) {
-        use flexflyout_core::config::{DEFAULT_ACCENT, MAX_CORNER_RADIUS, SYSTEM_ACCENT};
+        use flexflyout_core::config::{
+            DEFAULT_ACCENT, MAX_CORNER_RADIUS, MAX_EXTRA_WIDTH, SYSTEM_ACCENT,
+        };
         use flexflyout_core::{Appearance, Theme};
 
         let loader = &self.loader;
@@ -789,10 +814,14 @@ impl SettingsWindow {
             });
             ui.end_row();
 
-            ui.label(fl!(loader, "settings-accent"));
+            let name = fl!(loader, "settings-accent");
+            ui.label(&name);
             ui.horizontal(|ui| {
                 // The desktop's accent (Windows' or the Linux
                 // desktop's); the color button is then off.
+                if !appearance.accent_follows_system() {
+                    self.own_accent.clone_from(&appearance.accent);
+                }
                 let mut system = appearance.accent_follows_system();
                 if ui
                     .checkbox(&mut system, fl!(loader, "settings-accent-system"))
@@ -801,13 +830,18 @@ impl SettingsWindow {
                     appearance.accent = if system {
                         SYSTEM_ACCENT.to_owned()
                     } else {
-                        DEFAULT_ACCENT.to_owned()
+                        self.own_accent.clone()
                     };
                 }
                 ui.add_enabled_ui(!appearance.accent_follows_system(), |ui| {
-                    let (r, g, b) = appearance.accent_rgb();
+                    let own = flexflyout_core::config::parse_rgb(&self.own_accent);
+                    let (r, g, b) = own.unwrap_or_else(|| appearance.accent_rgb());
                     let mut rgb = [r, g, b];
-                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    let color = ui.color_edit_button_srgb(&mut rgb);
+                    color.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name)
+                    });
+                    if color.changed() {
                         appearance.accent = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
                     }
                     let is_default = appearance.accent_rgb() == Appearance::default().accent_rgb();
@@ -824,30 +858,55 @@ impl SettingsWindow {
             });
             ui.end_row();
 
-            ui.label(fl!(loader, "settings-opacity"));
+            let name = fl!(loader, "settings-opacity");
+            let label = ui.label(&name);
             ui.horizontal(|ui| {
                 ui.add(
                     egui::Slider::new(&mut *opacity, 0.0..=1.0)
                         .step_by(0.01)
                         .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
                         .custom_parser(parse_percent),
-                );
-                steppers(ui, loader, opacity, 0.01, 0.0..=1.0);
+                )
+                .labelled_by(label.id);
+                steppers(ui, loader, &name, opacity, 0.01, 0.0..=1.0);
             });
             ui.end_row();
 
-            ui.label(fl!(loader, "settings-corner-radius"));
+            let name = fl!(loader, "settings-corner-radius");
+            let label = ui.label(&name);
             ui.horizontal(|ui| {
                 ui.add(
                     egui::Slider::new(&mut appearance.corner_radius, 0..=MAX_CORNER_RADIUS)
                         .suffix(" px"),
-                );
+                )
+                .labelled_by(label.id);
                 steppers(
                     ui,
                     loader,
+                    &name,
                     &mut appearance.corner_radius,
                     1.0,
                     0.0..=f64::from(MAX_CORNER_RADIUS),
+                );
+            });
+            ui.end_row();
+
+            let name = fl!(loader, "settings-extra-width");
+            let label = ui.label(&name);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::Slider::new(&mut appearance.extra_width, 0..=MAX_EXTRA_WIDTH)
+                        .suffix(" px"),
+                )
+                .on_hover_text(fl!(loader, "settings-extra-width-hint"))
+                .labelled_by(label.id);
+                steppers(
+                    ui,
+                    loader,
+                    &name,
+                    &mut appearance.extra_width,
+                    10.0,
+                    0.0..=f64::from(MAX_EXTRA_WIDTH),
                 );
             });
             ui.end_row();
@@ -895,15 +954,17 @@ impl SettingsWindow {
                     10.0,
                 ),
             ] {
-                ui.label(loader.get(id));
+                let name = loader.get(id);
+                let label = ui.label(&name);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::DragValue::new(&mut *value)
                             .range(0..=max)
                             .speed(speed)
                             .suffix(" ms"),
-                    );
-                    steppers(ui, loader, value, step, 0.0..=max as f64);
+                    )
+                    .labelled_by(label.id);
+                    steppers(ui, loader, &name, value, step, 0.0..=max as f64);
                 });
                 ui.end_row();
             }
@@ -977,7 +1038,7 @@ fn placement_rows(
     monitors: &[flexflyout_core::layout::MonitorArea],
     fields: PlacementFields<'_>,
 ) {
-    ui.label(fl!(loader, "settings-monitor"));
+    let label = ui.label(fl!(loader, "settings-monitor"));
     let monitor_name = |monitor: Monitor| match monitor {
         Monitor::Primary => fl!(loader, "settings-monitor-primary"),
         Monitor::Cursor => fl!(loader, "settings-monitor-cursor"),
@@ -1009,45 +1070,34 @@ fn placement_rows(
             for choice in choices {
                 ui.selectable_value(fields.monitor, choice, monitor_name(choice));
             }
-        });
+        })
+        .response
+        .labelled_by(label.id);
     ui.end_row();
 
     ui.label(fl!(loader, "settings-position"));
-    // The nine anchors, laid out as they are on the screen.
-    egui::Grid::new((id, "anchor"))
-        .spacing([10.0, 6.0])
-        .show(ui, |ui| {
-            let rows = [
-                [Anchor::TopLeft, Anchor::Top, Anchor::TopRight],
-                [Anchor::Left, Anchor::Center, Anchor::Right],
-                [Anchor::BottomLeft, Anchor::Bottom, Anchor::BottomRight],
-            ];
-            for row in rows {
-                for anchor in row {
-                    ui.radio_value(fields.anchor, anchor, "");
-                }
-                ui.end_row();
-            }
-        });
+    anchor_picker(ui, id, loader, fields.anchor);
     ui.end_row();
 
-    for (label, offset) in [
+    for (name, offset) in [
         (fl!(loader, "settings-offset-x"), fields.offset_x),
         (fl!(loader, "settings-offset-y"), fields.offset_y),
     ] {
-        ui.label(label);
+        let label = ui.label(&name);
         ui.horizontal(|ui| {
             ui.add(
                 egui::DragValue::new(&mut *offset)
                     .range(-4000..=4000)
                     .suffix(" px"),
-            );
-            steppers(ui, loader, offset, 1.0, -4000.0..=4000.0);
+            )
+            .labelled_by(label.id);
+            steppers(ui, loader, &name, offset, 1.0, -4000.0..=4000.0);
         });
         ui.end_row();
     }
 
-    ui.label(fl!(loader, "settings-scale"));
+    let name = fl!(loader, "settings-scale");
+    let label = ui.label(&name);
     ui.horizontal(|ui| {
         ui.add(
             egui::Slider::new(&mut *fields.scale, SCALE_RANGE.0..=SCALE_RANGE.1)
@@ -1055,10 +1105,12 @@ fn placement_rows(
                 .step_by(0.05)
                 .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
                 .custom_parser(parse_percent),
-        );
+        )
+        .labelled_by(label.id);
         steppers(
             ui,
             loader,
+            &name,
             fields.scale,
             0.05,
             f64::from(SCALE_RANGE.0)..=f64::from(SCALE_RANGE.1),
@@ -1067,12 +1119,94 @@ fn placement_rows(
     ui.end_row();
 }
 
+/// Size of the picture of a screen that [`anchor_picker`] draws, the room
+/// between its edge and the places, and the size of a place's mark.
+const SCREEN_SIZE: egui::Vec2 = egui::vec2(168.0, 96.0);
+const SCREEN_MARGIN: f32 = 6.0;
+const MARK_SIZE: egui::Vec2 = egui::vec2(40.0, 17.0);
+
+/// A small picture of a screen with the nine places for the flyout on it,
+/// each a choice.
+fn anchor_picker(ui: &mut egui::Ui, id: &str, loader: &FluentLanguageLoader, chosen: &mut Anchor) {
+    use egui::Align2;
+    let places = [
+        (Anchor::TopLeft, Align2::LEFT_TOP, "settings-top-left"),
+        (Anchor::Top, Align2::CENTER_TOP, "settings-top"),
+        (Anchor::TopRight, Align2::RIGHT_TOP, "settings-top-right"),
+        (Anchor::Left, Align2::LEFT_CENTER, "settings-left"),
+        (Anchor::Center, Align2::CENTER_CENTER, "settings-center"),
+        (Anchor::Right, Align2::RIGHT_CENTER, "settings-right"),
+        (
+            Anchor::BottomLeft,
+            Align2::LEFT_BOTTOM,
+            "settings-bottom-left",
+        ),
+        (Anchor::Bottom, Align2::CENTER_BOTTOM, "settings-bottom"),
+        (
+            Anchor::BottomRight,
+            Align2::RIGHT_BOTTOM,
+            "settings-bottom-right",
+        ),
+    ];
+    let (screen, _) = ui.allocate_exact_size(SCREEN_SIZE, egui::Sense::hover());
+    let visuals = ui.visuals().clone();
+    ui.painter().rect(
+        screen,
+        egui::CornerRadius::same(6),
+        visuals.extreme_bg_color,
+        visuals.widgets.noninteractive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let area = screen.shrink(SCREEN_MARGIN);
+    let cell = area.size() / 3.0;
+    for (anchor, align, name) in places {
+        let name = loader.get(name);
+        let mark = align.align_size_within_rect(MARK_SIZE, area);
+        // The whole ninth of the screen can be clicked.
+        let hit = align.align_size_within_rect(cell, area);
+        let response = ui
+            .interact(
+                hit,
+                ui.scope_id().with((id, "anchor", anchor as u8)),
+                egui::Sense::click(),
+            )
+            .on_hover_text(&name);
+        let selected = *chosen == anchor;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, &name)
+        });
+        if response.clicked() {
+            *chosen = anchor;
+        }
+        let look = ui.style().interact(&response);
+        let fill = if selected {
+            visuals.selection.bg_fill
+        } else {
+            look.bg_fill
+        };
+        let stroke = if response.has_focus() || response.hovered() {
+            look.fg_stroke
+        } else {
+            egui::Stroke::NONE
+        };
+        ui.painter().rect(
+            mark,
+            egui::CornerRadius::same(4),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 /// "−" and "+" buttons after a number, for fine adjustments without typing:
 /// each changes `value` to the next multiple of `step` down or up, within
-/// `range`, once per click and repeatedly while held.
+/// `range`, once per click and repeatedly while held. `name` is the
+/// setting's, for screen readers.
 fn steppers<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     loader: &FluentLanguageLoader,
+    name: &str,
     value: &mut T,
     step: f64,
     range: RangeInclusive<f64>,
@@ -1088,7 +1222,7 @@ fn steppers<T: egui::emath::Numeric>(
         } else {
             current > *range.start()
         };
-        for _ in 0..step_button(ui, text, room, &hint) {
+        for _ in 0..step_button(ui, text, room, name, &hint) {
             *value = T::from_f64(stepped(value.to_f64(), step, up, &range));
         }
     }
@@ -1097,7 +1231,7 @@ fn steppers<T: egui::emath::Numeric>(
 /// A small button of [`steppers`]: by how many steps its value should change
 /// in this frame (one at once when pressed, then more after a moment while
 /// held, or one when pressed from the keyboard).
-fn step_button(ui: &mut egui::Ui, text: &str, enabled: bool, hint: &str) -> u32 {
+fn step_button(ui: &mut egui::Ui, text: &str, enabled: bool, name: &str, hint: &str) -> u32 {
     let response = ui
         .add_enabled(
             enabled,
@@ -1105,7 +1239,10 @@ fn step_button(ui: &mut egui::Ui, text: &str, enabled: bool, hint: &str) -> u32 
         )
         .on_hover_text(hint);
     // A button's text is a sign; tell screen readers what it does.
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, hint));
+    response.widget_info(|| {
+        let does = format!("{name}: {hint}");
+        egui::WidgetInfo::labeled(egui::Role::Button, enabled, does)
+    });
     let id = response.id;
     let (now, button_down) = ui.input(|input| (input.time, input.pointer.primary_down()));
     // When it was pressed, and how many steps it has made since.
