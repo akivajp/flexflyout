@@ -63,6 +63,8 @@ pub fn run(config_file: PathBuf, lang: Option<String>) -> anyhow::Result<()> {
             // Plasma) show its icon for the window instead of a generic one.
             .with_app_id("flexflyout"),
         centered: true,
+        #[cfg(windows)]
+        wgpu_options: crate::app::graphics(),
         ..Default::default()
     };
     eframe::run_native(

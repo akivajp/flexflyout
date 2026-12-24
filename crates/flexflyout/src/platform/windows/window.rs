@@ -15,16 +15,16 @@ use flexflyout_core::layout::PixelRect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, ScreenToClient};
-use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, InvalidateRect, ScreenToClient};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, VK_LBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GCLP_HBRBACKGROUND, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HTCAPTION,
-    HWND_TOPMOST, IsIconic, IsWindowVisible, MA_NOACTIVATE, PostMessageW, SET_WINDOW_POS_FLAGS,
-    STYLESTRUCT, SW_HIDE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetClassLongPtrW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_ENTERSIZEMOVE,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HTCAPTION, HWND_TOPMOST, IsIconic,
+    IsWindowVisible, MA_NOACTIVATE, PostMessageW, SET_WINDOW_POS_FLAGS, STYLESTRUCT, SW_HIDE,
+    SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENTERSIZEMOVE,
     WM_EXITSIZEMOVE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
     WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
@@ -85,13 +85,15 @@ impl FlyoutWindow {
             );
             // Windows 11 draws a thin border around every window; remove it.
             let none = DWMWA_COLOR_NONE;
-            DwmSetWindowAttribute(
+            if let Err(err) = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_BORDER_COLOR,
                 (&raw const none).cast(),
                 size_of_val(&none) as u32,
-            )
-            .context("cannot remove the window border")?;
+            ) {
+                // Windows 10 has neither the border nor this attribute.
+                log::warn!("cannot remove the window border: {err}");
+            }
             // Changed frame styles take effect only after SWP_FRAMECHANGED,
             // which also makes Windows recompute the non-client area.
             SetWindowPos(
@@ -122,6 +124,12 @@ impl FlyoutWindow {
         set_window_pos(self.0, rect, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
+    /// Whether the window has the focus (it never should).
+    pub fn has_focus(&self) -> bool {
+        // SAFETY: a plain query.
+        unsafe { GetForegroundWindow() == self.0 }
+    }
+
     /// Whether the window is shown.
     pub fn is_visible(&self) -> bool {
         // SAFETY: a plain query on our own window.
@@ -132,7 +140,14 @@ impl FlyoutWindow {
     /// Windows' own move loop, as when dragging a title bar. egui's
     /// `StartDrag` does the same through winit, but only for a window that
     /// has the focus, which the flyout never takes.
+    ///
+    /// Not with a finger: the move loop follows the mouse, and would go on
+    /// until one of its buttons is clicked.
     pub fn start_move(&self) {
+        // SAFETY: a plain query. The highest bit tells that it is down.
+        if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } >= 0 {
+            return;
+        }
         let mut point = POINT::default();
         // SAFETY: plain calls on our own window, from its thread. The posted
         // message starts the move loop once this frame is done.
@@ -162,6 +177,16 @@ impl FlyoutWindow {
 /// last called.
 static MOVING: AtomicBool = AtomicBool::new(false);
 static MOVE_ENDED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the monitors or the window's display scaling changed since
+/// [`take_displays_changed`] was last called.
+static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the monitors (their number, places or resolutions) or the
+/// scaling of the window's monitor changed since the last call.
+pub fn take_displays_changed() -> bool {
+    DISPLAYS_CHANGED.swap(false, Ordering::AcqRel)
+}
 
 /// Whether the user is moving the window with the mouse right now.
 pub fn is_moving() -> bool {
@@ -198,6 +223,13 @@ unsafe extern "system" fn keep_flyout_styles(
             let outside = (i16::MIN as u16 as u32) | ((i16::MIN as u16 as u32) << 16);
             // SAFETY: a mouse move with no buttons down, to winit's procedure.
             unsafe { DefSubclassProc(hwnd, WM_MOUSEMOVE, WPARAM(0), LPARAM(outside as isize)) };
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            DISPLAYS_CHANGED.store(true, Ordering::Release);
+            // Wakes egui up, which may have nothing to draw for long (a
+            // pinned flyout with a paused track).
+            // SAFETY: asks for a paint message for our own window.
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
         WM_ENTERSIZEMOVE => MOVING.store(true, Ordering::Release),
         WM_EXITSIZEMOVE => {
@@ -277,17 +309,6 @@ fn set_window_pos(hwnd: HWND, rect: PixelRect, flags: SET_WINDOW_POS_FLAGS) {
     };
     if let Err(err) = result {
         log::warn!("cannot place the window at {rect:?}: {err}");
-    }
-}
-
-/// Title of the window that has the focus (to check that the flyout does
-/// not take it).
-pub fn foreground_window_title() -> String {
-    // SAFETY: reads the title into a local buffer of the given length.
-    unsafe {
-        let mut buf = [0u16; 256];
-        let len = GetWindowTextW(GetForegroundWindow(), &mut buf);
-        String::from_utf16_lossy(&buf[..len.max(0) as usize])
     }
 }
 

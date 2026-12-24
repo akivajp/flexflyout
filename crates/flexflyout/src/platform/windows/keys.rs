@@ -21,8 +21,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG,
-    SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, MSG,
+    SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN,
+    WM_SYSKEYDOWN, WM_TIMER,
 };
 
 /// Which kind of key was pressed.
@@ -41,6 +42,11 @@ pub enum Key {
 /// system is busy). It is a plain function, so it finds the channel here;
 /// there is one hook per process.
 static KEYS: OnceLock<Sender<Key>> = OnceLock::new();
+
+/// How often the hook is installed anew, in milliseconds. Should Windows
+/// have removed it (see [`KEYS`]), nothing tells: the keys would be missed
+/// until the next start.
+const RENEW_MS: u32 = 5 * 60 * 1000;
 
 /// Starts watching the keys.
 pub fn spawn(sink: impl Fn(Key) + Send + 'static) {
@@ -70,20 +76,38 @@ pub fn spawn(sink: impl Fn(Key) + Send + 'static) {
     }
 }
 
-/// Installs the hook and runs the message loop that Windows calls it from.
-fn run() -> anyhow::Result<()> {
+/// Installs the hook for the calling thread, which must run a message loop.
+fn install() -> anyhow::Result<HHOOK> {
     // SAFETY: the hook procedure is a valid function for the whole process
     // lifetime, and the module handle is our own executable's.
-    let _hook = unsafe {
+    unsafe {
         let module = GetModuleHandleW(None).context("no module handle")?;
         SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), Some(module.into()), 0)
-            .context("cannot install the keyboard hook")?
-    };
+            .context("cannot install the keyboard hook")
+    }
+}
+
+/// Installs the hook and runs the message loop that Windows calls it from.
+fn run() -> anyhow::Result<()> {
+    let mut installed = install()?;
+    // SAFETY: a timer of this thread, which tells its message loop.
+    unsafe { SetTimer(None, 0, RENEW_MS, None) };
     log::info!("watching the volume and media keys");
     let mut message = MSG::default();
     // SAFETY: a standard message loop on this thread's own queue.
     unsafe {
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            if message.message == WM_TIMER {
+                // The keys wait for this thread, so none gets both hooks.
+                match install() {
+                    Ok(new) => {
+                        // Fails for one that Windows removed.
+                        let _ = UnhookWindowsHookEx(installed);
+                        installed = new;
+                    }
+                    Err(err) => log::warn!("{err:#}"),
+                }
+            }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }

@@ -7,7 +7,7 @@
 //! volume bar and mute button on the device it is bound to.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -115,9 +115,24 @@ fn run(
     // notifications for the old device. `None` while there is no output
     // device at all, until one appears.
     let mut bound = bind_or_log(&enumerator, sink, false);
+    let mut wait = RECONNECT_MIN;
     loop {
-        let Ok(request) = received.recv() else {
-            return Ok(());
+        let request = if bound.is_some() {
+            wait = RECONNECT_MIN;
+            received.recv().map_err(RecvTimeoutError::from)
+        } else {
+            // A device that was just connected may not open yet, and
+            // nothing tells when it does.
+            received.recv_timeout(wait)
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(RecvTimeoutError::Timeout) => {
+                wait = (wait * 2).min(RECONNECT_MAX);
+                bound = bind(&enumerator, sink, true).ok();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
         match request {
             Request::DeviceChanged => {

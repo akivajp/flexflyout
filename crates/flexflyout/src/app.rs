@@ -78,6 +78,7 @@ pub fn run(
             .with_resizable(false),
         // The flyout installs its own fallback (see `FlyoutApp::new`).
         system_font_fallback: false,
+        wgpu_options: graphics(),
         ..Default::default()
     };
     let result = eframe::run_native(
@@ -92,6 +93,36 @@ pub fn run(
     native_osd::restore();
     tray::remove();
     result
+}
+
+/// The graphics to draw with: DirectX 12, which the transparent window is set
+/// up for (Windows 11 always has it, in software if need be; wgpu would
+/// rather take Vulkan), on the GPU that saves power (a laptop's second GPU
+/// would never sleep). `WGPU_BACKEND` and `WGPU_POWER_PREF` override both.
+pub(crate) fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::{egui_wgpu, wgpu};
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12);
+    setup.power_preference =
+        wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+    egui_wgpu::WgpuConfiguration {
+        wgpu_setup: setup.into(),
+        ..Default::default()
+    }
+}
+
+/// Writes to the log which GPU is used, and why it was lost if it is (the
+/// next frame fails then; see `install_panic_hook`).
+fn log_graphics(cc: &eframe::CreationContext<'_>) {
+    let Some(render_state) = &cc.wgpu_render_state else {
+        return;
+    };
+    log::info!("graphics adapter: {:?}", render_state.adapter.get_info());
+    render_state
+        .device
+        .set_device_lost_callback(|reason, message| {
+            log::warn!("the graphics device is gone ({reason:?}): {message}");
+        });
 }
 
 /// Where the flyout goes, shared by the sources' threads (which place the
@@ -119,7 +150,15 @@ struct Placement {
     rect: Option<PixelRect>,
     /// Where the user moved the shown window to: it stays there until it
     /// hides or the settings change.
-    moved_to: Option<PixelRect>,
+    moved_to: Option<MovedTo>,
+}
+
+/// Where the user moved the window to.
+#[derive(Clone, Copy, Debug)]
+struct MovedTo {
+    rect: PixelRect,
+    /// The display scaling of the monitor at the time.
+    scale: f32,
 }
 
 /// [`Placement`] behind a lock.
@@ -170,21 +209,28 @@ impl SharedPlacement {
         let mut placement = self.lock();
         placement.mode = mode;
         let monitors = monitor::list();
-        // A place the user dragged the whole flyout to, while the monitor
-        // it is on is still there.
-        if placement
-            .moved_to
-            .is_some_and(|rect| !on_a_monitor(rect, &monitors))
-        {
-            log::info!("the monitor the flyout was dragged to is gone");
-            placement.moved_to = None;
-        }
-        if let (Mode::Full, Some(rect)) = (mode, placement.moved_to) {
-            placement.rect = Some(rect);
-            return Some(rect);
+        if monitors.is_empty() {
+            // In the middle of a change (Windows tells when it is done).
+            log::warn!("no monitor to show the flyout on");
+            return placement.rect;
         }
         let display = placement.display(mode);
         let base = placement.size(mode);
+        // A place the user dragged the whole flyout to, while the monitor
+        // it is on is there (it may come back: one that was turned off).
+        if let (Mode::Full, Some(moved)) = (mode, placement.moved_to) {
+            if let Some(monitor) = monitor_of(moved.rect, &monitors) {
+                let rect = if monitor.scale == moved.scale {
+                    moved.rect
+                } else {
+                    let size = layout::place(&display, monitor, (base.x, base.y));
+                    layout::resized(moved.rect, (size.width(), size.height()), monitor.work)
+                };
+                placement.rect = Some(rect);
+                return Some(rect);
+            }
+            log::info!("the monitor the flyout was dragged to is not there");
+        }
         let rect = layout::choose_monitor(&monitors, display.monitor, monitor::cursor()).map(|i| {
             let rect = layout::place(&display, &monitors[i], (base.x, base.y));
             match placement.native_osd {
@@ -192,9 +238,6 @@ impl SharedPlacement {
                 NativeOsd::Hide | NativeOsd::Keep => rect,
             }
         });
-        if rect.is_none() {
-            log::warn!("no monitor to show the flyout on");
-        }
         placement.rect = rect;
         rect
     }
@@ -218,13 +261,13 @@ impl Placement {
     }
 }
 
-/// Whether the middle of `rect` is on one of the monitors (it is not once
-/// its monitor was unplugged or got a lower resolution).
-fn on_a_monitor(rect: PixelRect, monitors: &[MonitorArea]) -> bool {
+/// The monitor the middle of `rect` is on (none once its monitor was
+/// unplugged or got a lower resolution).
+fn monitor_of(rect: PixelRect, monitors: &[MonitorArea]) -> Option<&MonitorArea> {
     let middle = (rect.left + rect.width() / 2, rect.top + rect.height() / 2);
     monitors
         .iter()
-        .any(|monitor| monitor.bounds.contains(middle))
+        .find(|monitor| monitor.bounds.contains(middle))
 }
 
 /// Moves `rect` on `monitor` out of the way of the Windows volume indicator:
@@ -290,6 +333,7 @@ impl FlyoutApp {
             use winit::platform::windows::WindowExtWindows as _;
             winit_window.set_undecorated_shadow(false);
         }
+        log_graphics(cc);
         let window = FlyoutWindow::new(cc)?;
         // Also applies the shadow change above (SWP_FRAMECHANGED).
         window.apply_flyout_style()?;
@@ -405,15 +449,11 @@ impl FlyoutApp {
         if !self.window.is_visible() || window::is_moving() {
             return;
         }
-        // Its monitor went away while it was shown (a pinned flyout never
-        // hides): Windows moved it, and it must not be put back out of sight.
-        let (rect, mode) = {
-            let placement = self.placement.lock();
-            (placement.rect, placement.mode)
-        };
-        if rect.is_some_and(|rect| self.window.rect() != Some(rect))
-            && rect.is_some_and(|rect| !on_a_monitor(rect, &monitor::list()))
-        {
+        // The monitors or their scaling changed while it was shown (a pinned
+        // flyout never hides): it must not be put back at the old size, or
+        // out of sight.
+        if window::take_displays_changed() {
+            let mode = self.placement.lock().mode;
             self.placement.next_rect(mode);
         }
         let wanted = {
@@ -683,7 +723,9 @@ impl eframe::App for FlyoutApp {
             self.finish_move();
         }
         self.keep_in_place(now);
-        let pointer_over = self.pointer_over();
+        // A finger on it, or a drag that left it, counts as well.
+        let held = ctx.input(|input| input.pointer.any_down() && input.pointer.has_pointer());
+        let pointer_over = self.pointer_over() || held;
         if let Some(after) = self.state.keep_alive(now, pointer_over) {
             ctx.request_repaint_after(after);
         }
@@ -726,10 +768,12 @@ impl eframe::App for FlyoutApp {
         }
         if let Some((trigger, sent)) = self.pending.take() {
             log::info!(
-                "{trigger:?}: drawing {:.1} ms after the message was sent; focus: \"{}\"",
-                sent.elapsed().as_secs_f64() * 1000.0,
-                window::foreground_window_title()
+                "{trigger:?}: drawing {:.1} ms after the message was sent",
+                sent.elapsed().as_secs_f64() * 1000.0
             );
+            if self.window.has_focus() {
+                log::warn!("the flyout took the focus");
+            }
         }
         ui.multiply_opacity(opacity);
         let view = self.state.view(now);
@@ -751,14 +795,12 @@ impl FlyoutApp {
             return;
         };
         {
+            let scale = monitor_of(rect, &monitor::list()).map_or(1.0, |monitor| monitor.scale);
             let mut placement = self.placement.lock();
             placement.rect = Some(rect);
-            placement.moved_to = Some(rect);
+            placement.moved_to = Some(MovedTo { rect, scale });
         }
-        log::info!(
-            "moved to {rect:?}; focus: \"{}\"",
-            window::foreground_window_title()
-        );
+        log::info!("moved to {rect:?}");
         if !self.state.config.display.remember_drag {
             return;
         }

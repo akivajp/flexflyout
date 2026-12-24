@@ -203,6 +203,14 @@ pub fn place(display: &Display, monitor: &MonitorArea, base_size: (f32, f32)) ->
     PixelRect::from_origin_size(x, y, width, height)
 }
 
+/// `rect` at another size, with its top-left corner where it was if it fits
+/// there, and inside `work` otherwise (as [`place`] keeps it inside).
+pub fn resized(rect: PixelRect, (width, height): (i32, i32), work: PixelRect) -> PixelRect {
+    let x = rect.left.min(work.right - width).max(work.left);
+    let y = rect.top.min(work.bottom - height).max(work.top);
+    PixelRect::from_origin_size(x, y, width, height)
+}
+
 /// The placement settings that put a flyout of `rect` where it is now: the
 /// rest of `display` with the monitor, anchor and offsets changed (for a
 /// flyout the user dragged there).
@@ -361,6 +369,27 @@ mod tests {
     }
 
     const BASE: (f32, f32) = (380.0, 128.0);
+
+    #[test]
+    fn a_resized_rectangle_keeps_its_corner_inside_the_work_area() {
+        let work = PixelRect::from_origin_size(0, 0, 1920, 1040);
+        let resize = |left, top| {
+            resized(
+                PixelRect::from_origin_size(left, top, 400, 164),
+                (600, 246),
+                work,
+            )
+        };
+        assert_eq!(
+            resize(100, 50),
+            PixelRect::from_origin_size(100, 50, 600, 246)
+        );
+        // At the bottom right, it grows away from the edges.
+        assert_eq!(
+            resize(1500, 860),
+            PixelRect::from_origin_size(1320, 794, 600, 246)
+        );
+    }
 
     #[test]
     fn the_monitor_follows_the_choice() {

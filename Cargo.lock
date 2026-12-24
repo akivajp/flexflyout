@@ -1185,6 +1185,7 @@ dependencies = [
  "wgpu",
  "windows",
  "windows-core",
+ "windows-future",
  "winit",
  "winresource",
  "zbus",

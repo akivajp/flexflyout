@@ -35,7 +35,10 @@ use windows::Media::Control::{
 };
 use windows::Media::MediaPlaybackAutoRepeatMode as SmtcRepeat;
 use windows::Storage::Streams::IRandomAccessStreamReference;
+use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::core::RuntimeType;
+use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
 
 /// How long to wait for more events after the first one.
 const SETTLE: Duration = Duration::from_millis(120);
@@ -52,6 +55,14 @@ const RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// many times to try.
 const RETRY: Duration = Duration::from_millis(500);
 const RETRIES: u32 = 3;
+
+/// The longest to wait for an answer from a player: one that hangs must not
+/// hold up the others, nor the flyout's buttons.
+const ANSWER_TIME: Duration = Duration::from_secs(2);
+
+/// How often to check that the players can still be followed while nothing
+/// happens.
+const SERVICE_CHECK: Duration = Duration::from_secs(60);
 
 /// Longest side of the cover art kept in memory, in pixels: the panel shows
 /// it at 96 points, so this is enough up to about 3× (scale and display
@@ -173,7 +184,7 @@ fn run(
         .ok()
         .context("cannot initialize COM")?;
     let manager = SessionManager::RequestAsync()
-        .and_then(|operation| operation.join())
+        .and_then(finish)
         .context("SMTC is not available")?;
     let sender = requests.clone();
     manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
@@ -202,8 +213,17 @@ fn run(
     let mut failed = 0;
 
     loop {
-        let Ok(first) = received.recv() else {
-            return Ok(());
+        let first = match received.recv_timeout(SERVICE_CHECK) {
+            Ok(first) => first,
+            Err(RecvTimeoutError::Timeout) => {
+                // Without the Windows service behind it there are no events
+                // either; the caller connects again.
+                manager
+                    .GetSessions()
+                    .context("the connection to SMTC is gone")?;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
         // Gather what arrives meanwhile; carry out commands at once.
         let (mut session, mut properties, mut playback) = (false, false, false);
@@ -292,6 +312,27 @@ fn run(
     }
 }
 
+/// Waits for the result of `operation`, for [`ANSWER_TIME`] at most.
+fn finish<T>(operation: IAsyncOperation<T>) -> windows::core::Result<T>
+where
+    T: RuntimeType + 'static,
+{
+    let (done, finished) = channel();
+    // Called at once if the operation is finished already.
+    operation.SetCompleted(&AsyncOperationCompletedHandler::new(move |_, _| {
+        let _ = done.send(());
+        Ok(())
+    }))?;
+    if finished.recv_timeout(ANSWER_TIME).is_err() {
+        let _ = operation.Cancel();
+        return Err(windows::core::Error::new(
+            ERROR_TIMEOUT.to_hresult(),
+            "no answer in time",
+        ));
+    }
+    operation.GetResults()
+}
+
 /// Whether the two differ in their timeline at most.
 fn same_but_timeline(old: Option<&NowPlaying>, new: Option<&NowPlaying>) -> bool {
     match (old, new) {
@@ -346,7 +387,7 @@ pub fn list() -> Vec<Player> {
         .spawn(|| {
             // SAFETY: initializes COM for this short-lived thread.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            match SessionManager::RequestAsync().and_then(|operation| operation.join()) {
+            match SessionManager::RequestAsync().and_then(finish) {
                 Ok(manager) => players(&manager, &mut HashMap::new()),
                 Err(err) => {
                     log::warn!("cannot list the players: {err}");
@@ -626,9 +667,7 @@ fn read_track(
             ..known.clone()
         }));
     }
-    let properties = session
-        .TryGetMediaPropertiesAsync()
-        .and_then(|operation| operation.join())?;
+    let properties = session.TryGetMediaPropertiesAsync().and_then(finish)?;
     let text = |value: windows::core::Result<windows::core::HSTRING>| {
         value.map(|s| s.to_string_lossy()).unwrap_or_default()
     };
@@ -651,8 +690,8 @@ fn read_track(
 
 /// Decodes cover art (any format Windows reads) and scales it down.
 fn read_cover(reference: &IRandomAccessStreamReference) -> anyhow::Result<Cover> {
-    let stream = reference.OpenReadAsync()?.join()?;
-    let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
+    let stream = finish(reference.OpenReadAsync()?)?;
+    let decoder = finish(BitmapDecoder::CreateAsync(&stream)?)?;
     let (width, height) = (decoder.PixelWidth()?, decoder.PixelHeight()?);
     anyhow::ensure!(width > 0 && height > 0, "empty image");
     let shrink = (MAX_COVER_SIDE as f32 / width.max(height) as f32).min(1.0);
@@ -662,15 +701,13 @@ fn read_cover(reference: &IRandomAccessStreamReference) -> anyhow::Result<Cover>
     transform.SetScaledWidth(width)?;
     transform.SetScaledHeight(height)?;
     transform.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
-    let pixels = decoder
-        .GetPixelDataTransformedAsync(
-            BitmapPixelFormat::Rgba8,
-            BitmapAlphaMode::Premultiplied,
-            &transform,
-            ExifOrientationMode::IgnoreExifOrientation,
-            ColorManagementMode::DoNotColorManage,
-        )?
-        .join()?;
+    let pixels = finish(decoder.GetPixelDataTransformedAsync(
+        BitmapPixelFormat::Rgba8,
+        BitmapAlphaMode::Premultiplied,
+        &transform,
+        ExifOrientationMode::IgnoreExifOrientation,
+        ColorManagementMode::DoNotColorManage,
+    )?)?;
     Ok(Cover {
         width,
         height,
@@ -716,7 +753,7 @@ fn send_command(current: Option<&Current>, command: Command) {
             return;
         }
     };
-    match operation.and_then(|operation| operation.join()) {
+    match operation.and_then(finish) {
         Ok(true) => log::info!("sent {command:?} to the player"),
         Ok(false) => log::info!("the player refused {command:?}"),
         Err(err) => log::warn!("cannot send {command:?}: {err}"),
