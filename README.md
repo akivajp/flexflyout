@@ -13,6 +13,7 @@ A media flyout for Windows and Linux: when you change the volume or press a medi
 - The flyout shows the cover art, title and artist, a seek bar, the playback controls (with shuffle and repeat) and the volume, and fades away after a few seconds.
 - A new track shows a small panel with just its cover art, title and artist; click it for the whole flyout.
 - Click or drag the bars to seek or set the volume, or turn the mouse wheel over the volume bar.
+- Titles too long for the panel scroll while the mouse pointer is on it.
 - Pin the flyout to keep it on screen, and drag it wherever you like — optionally as its new usual place.
 
 <p align="center"><img src="docs/images/demo-en.gif" alt="The flyout in action: it slides in as the volume goes up, the mouse wheel over the volume bar raises it further, the player button lists Auto, mpv and Radio and mpv is chosen; then a new track shows the small panel, and a click on it opens the whole flyout" width="460"></p>
@@ -23,7 +24,7 @@ Screen sizes and monitor setups differ from desk to desk, so you can adjust:
 - **Position** — nine anchor points plus pixel offsets
 - **Monitor** — the primary one, the one under the cursor, or a specific one
 - **Display time** and **opacity**
-- **Look** — dark or light colors (or the system's: its light or dark mode, and on KDE Plasma the color scheme's own colors), the accent color (or the system's), the roundness of the corners, and which parts to show (cover art, position bar, shuffle and repeat, volume) for a smaller flyout
+- **Look** — dark or light colors (or the system's: its light or dark mode, and on KDE Plasma the color scheme's own colors), the accent color (or the system's), the roundness of the corners, the width (more room for long titles), and which parts to show (cover art, position bar, shuffle and repeat, volume) for a smaller flyout
 - **The system's own volume indicator** (Windows, KDE Plasma) — keep it and place the flyout clear of it, or hide it
 - **Full-screen apps** — show the flyout over a full-screen game or video, or keep it off the monitor that has one
 - **Player** — follow whichever player plays, or only the one you choose (Spotify, say), from the flyout's player button or the settings
@@ -104,6 +105,22 @@ To remove it: turn **Start at login** off (or delete `~/.config/autostart/flexfl
 - **Volume**: Core Audio on Windows, PipeWire / PulseAudio on Linux
 - **UI**: Rust and [egui](https://github.com/emilk/egui), with the system's fonts: titles in any script it has fonts for (Korean, Chinese, Thai…) show in them
 - **Languages**: English and Japanese; the texts are in [Fluent](https://projectfluent.org) files, so more can be added
+
+## Building from source
+
+With [Rust](https://rustup.rs) (1.95 or newer; on Windows, with the Visual Studio C++ build tools it asks for):
+
+```sh
+git clone https://github.com/akivajp/flexflyout.git
+cd flexflyout
+cargo build --release
+```
+
+The program is `target/release/flexflyout` (`.exe` on Windows). On Linux it builds without any development packages. `flexflyout --demo` shows sample tracks, without a player.
+
+## Reporting a problem
+
+Please open an [issue](https://github.com/akivajp/flexflyout/issues) with the version (at the bottom of the settings window), your system and what happened. The log helps: `%LOCALAPPDATA%\flexflyout\flexflyout.log` on Windows (in the `LocalState` folder above for the Store version), `~/.local/state/flexflyout/flexflyout.log` on Linux. It contains the titles and artists played, so remove what you would rather not share.
 
 ## Background
 

@@ -7,6 +7,47 @@ include breaking changes).
 
 ## [Unreleased]
 
+### Added
+- Titles and artists too long for the panel scroll while the mouse pointer
+  is on it.
+- `extra_width` (Appearance → Extra width) widens the flyout and the small
+  panel of a new track.
+- Screen readers can read the settings window, and on Windows the flyout
+  too, with a name for every control.
+- Linux: the flyout's controls take touches.
+
+### Changed
+- The settings window picks the position on a small picture of the screen.
+- Previous, play and next are grayed out when the player does not accept
+  them (a video without a next one, say).
+- Windows: FlexFlyout draws with DirectX 12 on the power-saving GPU
+  (`WGPU_BACKEND` and `WGPU_POWER_PREF` override that).
+- The log no longer contains the title of the window in front.
+
+### Fixed
+- FlexFlyout starts itself again when the graphics device is lost (a
+  driver update, say) or, on Linux, when the compositor crashed and is
+  back, instead of ending.
+- A track no longer shows as new again when its player told nothing for a
+  moment.
+- A number out of range in the settings file is corrected, instead of the
+  whole file being ignored; a file that cannot be read for a moment is
+  read again.
+- Windows: a pinned flyout keeps its place and gets the right size when
+  the monitor's scaling changes.
+- Windows: the volume is followed again once an output device is back, the
+  keys and the players also after Windows dropped them, and a player that
+  does not answer no longer holds up the others.
+- Linux: sharp text at fractional scales (125%, 150%).
+- Linux: a video in a browser with Plasma Browser Integration shows once
+  instead of twice, and playerctld is no longer taken for a player.
+- Linux: cover art that could not be downloaded is tried again.
+- Linux: the wheel over the volume bar steps down from above 100% instead
+  of jumping to 100%.
+- Linux: a dragged flyout stays where it is dropped also when the saved
+  offsets are larger than the screen.
+- Linux: "Start at login" in the tray menu shows the current state.
+
 ## [0.13.0] - 2026-12-23
 
 ### Added

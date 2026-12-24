@@ -11,7 +11,7 @@ Monitors differ from desk to desk, so everything about the flyout can be adjuste
 • Which monitor: the primary one, the one with the mouse pointer, or a specific one
 • Where: nine anchor points, plus offsets in pixels
 • How big, how long and how transparent
-• Light or dark (or following Windows), the accent color, the corner roundness, and which parts to show
+• Light or dark (or following Windows), the accent color, the corner roundness, the width, and which parts to show
 
 It works with the apps that show up in Windows' media controls, such as Spotify, web browsers and Media Player.
 
@@ -20,6 +20,7 @@ Also:
 • Follow one player only, so that a video in the browser does not take over
 • Stay off the monitor where a full-screen game is running
 • Seek, shuffle, repeat and mute; drag the volume bar, or scroll over it
+• Point at a title that is too long to have it scroll
 • Pin the flyout to keep it on screen, and drag it anywhere
 • English and Japanese
 
@@ -27,14 +28,15 @@ FlexFlyout lives in the notification area, and its settings window shows each ch
 
 FlexFlyout is free and open source (MIT or Apache 2.0): https://github.com/akivajp/flexflyout'''
 # "What's new in this version": rewrite for each release.
-release_notes = 'The settings window is tidier, and "Restore the defaults" can be undone. Moving the volume bar unmutes. The seek bar follows the playback speed of videos. Also, small layout and other fixes.'
+release_notes = 'Titles that are too long scroll under the mouse pointer, and the flyout can be made wider. The settings window picks the position on a picture of the screen. Screen readers are supported. FlexFlyout no longer ends when the graphics driver is updated, and keeps its place and size when the display scaling changes. Also, other fixes.'
 features = [
   "Shows the playing track, playback controls and the volume when you change the volume or press a media key",
   "A small panel for each new track",
+  "Long titles scroll under the mouse pointer",
   "Choose the monitor: primary, under the mouse pointer, or a specific one",
   "Nine anchor points plus pixel offsets",
   "Adjustable size, display time and opacity",
-  "Light or dark (or following Windows), accent color (yours or Windows'), corner roundness",
+  "Light or dark (or following Windows), accent color (yours or Windows'), corner roundness, width",
   "Keep Windows' volume indicator (placed clear of it) or hide it",
   "Follow one player only",
   "Stays off full-screen games on that monitor",
