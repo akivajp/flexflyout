@@ -382,18 +382,25 @@ impl Host {
         log::info!("moved by {dragged:?}");
         // Dropped partly outside the output, it is remembered where it is
         // whole.
-        let placement = layer::moved(self.placement(Instant::now()), dragged);
-        let dragged = match self.wayland.output_size(placement.output) {
-            Some(area) => {
-                let (dx, dy) = layer::way_inside(&placement, area);
-                (dragged.0 + dx, dragged.1 + dy)
-            }
-            None => dragged,
-        };
         let config = &self.state.config;
         if !config.display.remember_drag || dragged == (0, 0) {
             return;
         }
+        let placement = layer::moved(self.placement(Instant::now()), dragged);
+        let dragged = match self.wayland.output_size(placement.output) {
+            Some(area) => {
+                let (dx, dy) = layer::way_inside(&placement, area);
+                let dropped = layer::rect_on(&layer::moved(placement, (dx, dy)), area);
+                // Measured from where the settings alone put it, which is
+                // not where it was when it had been moved out of the way
+                // or onto the output.
+                let size = (placement.width, placement.height);
+                let set = layer::placement(&config.display, size, (0, 0), Some(area));
+                let set = layer::rect_on(&set, area);
+                (dropped.left - set.left, dropped.top - set.top)
+            }
+            None => dragged,
+        };
         let new = Config {
             display: layer::display_moved(&config.display, dragged),
             ..config.clone()

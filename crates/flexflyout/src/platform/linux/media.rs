@@ -34,6 +34,14 @@ use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 /// How long to wait for more events after the first one.
 const SETTLE: Duration = Duration::from_millis(120);
 
+/// How long to keep waiting for more events at most: some players signal
+/// all the time (while a slider is dragged, say).
+const MAX_SETTLE: Duration = Duration::from_millis(500);
+
+/// When to try again to download cover art that could not be: the network
+/// may be back (after a suspend, say).
+const COVER_RETRY: Duration = Duration::from_secs(30);
+
 /// Longest side of the cover art kept in memory, in pixels (as on Windows).
 const MAX_COVER_SIDE: u32 = 320;
 
@@ -48,6 +56,14 @@ const ANSWER: Duration = Duration::from_secs(1);
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+
+/// playerctl's helper, which passes the last active player on under a name
+/// of its own.
+const PLAYERCTLD: &str = "org.mpris.MediaPlayer2.playerctld";
+
+/// KDE's browser extension, which offers what plays in the browser with
+/// more detail than the browser itself, which offers it too.
+const BROWSER_INTEGRATION: &str = "org.mpris.MediaPlayer2.plasma-browser-integration";
 
 /// Receives the current track (`None` when no player reports one) and
 /// what changed.
@@ -185,7 +201,7 @@ fn run(
     log::info!("now playing: {track:?}");
     sink(track.clone(), Change::Other);
     let mut listed = (
-        players(&connection, &mut names),
+        list_players(&connection, &mut names, current.as_ref(), choice.as_deref()),
         current.as_ref().map(|c| player_id(&c.name).to_owned()),
     );
     players_sink(listed.0.clone(), listed.1.clone());
@@ -194,6 +210,7 @@ fn run(
         let Ok(first) = received.recv() else {
             return Ok(());
         };
+        let since = Instant::now();
         let mut next = Some(first);
         let mut changed = false;
         while let Some(request) = next.take() {
@@ -229,7 +246,8 @@ fn run(
                     changed = true;
                 }
             }
-            next = match received.recv_timeout(SETTLE) {
+            let wait = SETTLE.min(MAX_SETTLE.saturating_sub(since.elapsed()));
+            next = match received.recv_timeout(wait) {
                 Ok(request) => Some(request),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -253,7 +271,7 @@ fn run(
         }
         current = chosen;
         let now = (
-            players(&connection, &mut names),
+            list_players(&connection, &mut names, current.as_ref(), choice.as_deref()),
             current.as_ref().map(|c| player_id(&c.name).to_owned()),
         );
         if now != listed {
@@ -358,8 +376,41 @@ fn is_choice(name: &str, choice: &str) -> bool {
     id == choice || id.split('.').next() == Some(choice)
 }
 
-/// The players' bus names.
-fn player_names(connection: &Connection) -> Vec<String> {
+/// The players' bus names, without the browser that Plasma's browser
+/// extension speaks for: the two would take turns, each announcing the same
+/// video. (Plasma leaves it out the same way.) One the settings name
+/// (`choice`) stays.
+fn player_names(connection: &Connection, choice: Option<&str>) -> Vec<String> {
+    let mut names = bus_names(connection);
+    if !names.iter().any(|name| name == BROWSER_INTEGRATION) {
+        return names;
+    }
+    // The extension tells the process ID of its browser.
+    let browser = player(connection, BROWSER_INTEGRATION)
+        .and_then(|proxy| {
+            proxy
+                .get_property::<HashMap<String, OwnedValue>>("Metadata")
+                .ok()
+        })
+        .and_then(|metadata| metadata.get("kde:pid").and_then(|pid| number(pid)));
+    let (Some(browser), Ok(bus)) = (browser, zbus::blocking::fdo::DBusProxy::new(connection))
+    else {
+        return names;
+    };
+    let process = |name: &str| {
+        let name = zbus::names::BusName::try_from(name).ok()?;
+        bus.get_connection_unix_process_id(name).ok()
+    };
+    names.retain(|name| {
+        name == BROWSER_INTEGRATION
+            || choice.is_some_and(|choice| is_choice(name, choice))
+            || process(name).map(i64::from) != Some(browser)
+    });
+    names
+}
+
+/// The bus names of all players (playerctl's helper is none).
+fn bus_names(connection: &Connection) -> Vec<String> {
     let Ok(bus) = zbus::blocking::fdo::DBusProxy::new(connection) else {
         return Vec::new();
     };
@@ -368,7 +419,7 @@ fn player_names(connection: &Connection) -> Vec<String> {
             names
                 .into_iter()
                 .map(|name| name.to_string())
-                .filter(|name| name.starts_with(PREFIX))
+                .filter(|name| name.starts_with(PREFIX) && name != PLAYERCTLD)
                 .collect()
         })
         .unwrap_or_default()
@@ -376,10 +427,16 @@ fn player_names(connection: &Connection) -> Vec<String> {
 
 /// The players there are (one per ID), with the names they give
 /// themselves (their `Identity`), asked for once per bus name and kept in
-/// `known`.
-fn players(connection: &Connection, known: &mut HashMap<String, String>) -> Vec<Player> {
+/// `known`. Of several with one ID, the `current` one gives the name.
+fn list_players(
+    connection: &Connection,
+    known: &mut HashMap<String, String>,
+    current: Option<&Current>,
+    choice: Option<&str>,
+) -> Vec<Player> {
     let mut players: Vec<Player> = Vec::new();
-    let names = player_names(connection);
+    let mut names = player_names(connection, choice);
+    names.sort_by_key(|name| current.is_none_or(|current| current.name != *name));
     known.retain(|name, _| names.contains(name));
     for name in names {
         let id = player_id(&name).to_owned();
@@ -411,7 +468,7 @@ fn players(connection: &Connection, known: &mut HashMap<String, String>) -> Vec<
 /// (the settings window).
 pub fn list() -> Vec<Player> {
     match connect() {
-        Ok(connection) => players(&connection, &mut HashMap::new()),
+        Ok(connection) => list_players(&connection, &mut HashMap::new(), None, None),
         Err(err) => {
             log::warn!("cannot list the players: {err}");
             Vec::new()
@@ -432,7 +489,7 @@ fn pick(
     let Ok(bus) = zbus::blocking::fdo::DBusProxy::new(connection) else {
         return None;
     };
-    let names: Vec<String> = player_names(connection)
+    let names: Vec<String> = player_names(connection, choice)
         .into_iter()
         .filter(|name| choice.is_none_or(|choice| is_choice(name, choice)))
         .collect();
@@ -621,6 +678,8 @@ fn send_command(current: &Current, command: Command, track: Option<&NowPlaying>)
 /// repeats its properties does not make it load again.
 struct CoverCache {
     last: Option<(String, Option<Arc<Cover>>)>,
+    /// When the last download ended.
+    downloaded: Option<Instant>,
     /// The web address being downloaded, if any.
     loading: Option<String>,
     /// Where a download reports back: the media thread.
@@ -632,6 +691,7 @@ impl CoverCache {
     fn new(requests: Sender<Request>) -> Self {
         Self {
             last: None,
+            downloaded: None,
             loading: None,
             requests,
         }
@@ -644,6 +704,11 @@ impl CoverCache {
     fn get(&mut self, url: &str) -> Option<Arc<Cover>> {
         if let Some((known, cover)) = &self.last
             && known == url
+            && !(cover.is_none()
+                && is_web(url)
+                && self
+                    .downloaded
+                    .is_none_or(|ended| ended.elapsed() >= COVER_RETRY))
         {
             return cover.clone();
         }
@@ -676,6 +741,7 @@ impl CoverCache {
         }
         self.loading = None;
         self.last = Some((url, cover));
+        self.downloaded = Some(Instant::now());
         true
     }
 }

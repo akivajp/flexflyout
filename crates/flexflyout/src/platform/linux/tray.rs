@@ -132,6 +132,10 @@ impl ksni::Tray for Tray {
         (self.on_command)(TrayCommand::Show);
     }
 
+    /// Having this makes ksni build the menu anew each time it is opened:
+    /// "Start at login" may have been changed in the settings window.
+    fn menu_about_to_show(&mut self) {}
+
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
         let item = |label: &str, command: TrayCommand| -> MenuItem<Self> {

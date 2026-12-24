@@ -143,9 +143,14 @@ impl Change {
 /// [`Change::between`] for a stream of reports, which leaves out what is
 /// not news: when the followed player changes to one that is not playing
 /// (the one before was closed, say), its track is an old one. It counts as
-/// new only once it plays.
+/// new only once it plays. Nor is a track that comes back after a moment
+/// in which the player told none (some empty their data between updates, or
+/// answer too late).
 #[derive(Debug, Default)]
 pub struct Changes {
+    /// The title and the artist of the last track that was no news any
+    /// more, while its player is there.
+    last: Option<(String, String)>,
     /// Whether the track shown has not been announced for that reason.
     held_back: bool,
 }
@@ -160,6 +165,26 @@ impl Changes {
         switched: bool,
     ) -> Change {
         let playing = new.is_some_and(|track| track.status == PlaybackStatus::Playing);
+        let named = |track: &&NowPlaying| !track.title.is_empty();
+        match old.filter(named) {
+            Some(old) if !self.held_back => {
+                self.last = Some((old.title.clone(), old.artist.clone()));
+            }
+            Some(_) => {}
+            None => {
+                if let (Some(new), Some((title, artist))) = (new, &self.last)
+                    && !switched
+                    && new.title == *title
+                    && new.artist == *artist
+                {
+                    return Change::Other;
+                }
+            }
+        }
+        // Its player is gone: the same track is news when it starts again.
+        if switched && new.is_none() {
+            self.last = None;
+        }
         match Change::between(old, new) {
             Change::NewTrack if switched && !playing => {
                 self.held_back = true;
@@ -446,6 +471,33 @@ mod tests {
         for bad in [None, Some(0.0), Some(-1.0), Some(f64::NAN), Some(1e9)] {
             assert_eq!(playback_rate(bad), 1.0, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_track_that_was_gone_for_a_moment_is_no_news() {
+        let track = |title: &str| NowPlaying {
+            title: title.into(),
+            status: PlaybackStatus::Playing,
+            ..NowPlaying::default()
+        };
+        let (first, second, empty) = (track("A"), track("B"), track(""));
+        let mut changes = Changes::default();
+        let mut next = |old: Option<&NowPlaying>, new: Option<&NowPlaying>, switched| {
+            changes.next(old, new, switched)
+        };
+        // The player told no title, then nothing at all.
+        for gap in [Some(&empty), None] {
+            assert_eq!(next(Some(&first), gap, false), Change::Other);
+            assert_eq!(next(gap, Some(&first), false), Change::Other);
+        }
+        // Another track after the gap is news, and so is the first one
+        // when it comes again after that.
+        assert_eq!(next(Some(&first), None, false), Change::Other);
+        assert_eq!(next(None, Some(&second), false), Change::NewTrack);
+        assert_eq!(next(Some(&second), Some(&first), false), Change::NewTrack);
+        // The player quit, and plays the same track when it is back.
+        assert_eq!(next(Some(&first), None, true), Change::Other);
+        assert_eq!(next(None, Some(&first), true), Change::NewTrack);
     }
 
     #[test]
