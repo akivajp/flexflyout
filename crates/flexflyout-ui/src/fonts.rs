@@ -40,7 +40,7 @@ impl VerticalMetrics {
             skrifa::instance::LocationRef::default(),
         );
         let em = f32::from(m.units_per_em);
-        (em > 0.0).then(|| Self {
+        (em > 0.0).then_some(Self {
             ascent: m.ascent / em,
             descent: m.descent / em,
             leading: m.leading / em,
