@@ -16,8 +16,8 @@ use egui::{
     Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2,
 };
 use flexflyout_core::{
-    Appearance, Command, Cover, DesktopColors, NowPlaying, PlaybackStatus, Player, RepeatMode,
-    Theme, Volume,
+    Accepts, Appearance, Command, Cover, DesktopColors, NowPlaying, PlaybackStatus, Player,
+    RepeatMode, Theme, Volume,
 };
 
 /// Size of the panel at scale 1.0, in egui points, with the parts the
@@ -45,7 +45,7 @@ pub fn compact_size(appearance: &Appearance) -> egui::Vec2 {
         0.0
     };
     vec2(
-        2.0 * COMPACT_MARGIN + cover + COMPACT_TEXT_WIDTH,
+        2.0 * COMPACT_MARGIN + cover + COMPACT_TEXT_WIDTH + f32::from(appearance.extra_width),
         2.0 * COMPACT_MARGIN + COMPACT_COVER,
     )
 }
@@ -106,20 +106,23 @@ pub fn draw_compact(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
     } else {
         (top + 2.0, 24.0)
     };
-    put_left(
+    let scroll = ui.rect_contains_pointer(rect);
+    put_text(
         ui,
         Rect::from_min_size(pos2(left, title_top), vec2(width, title_height)),
-        egui::Label::new(RichText::new(title).size(16.0).color(colors.text))
-            .truncate()
-            .selectable(false),
+        title,
+        16.0,
+        colors.text,
+        scroll,
     );
     if !artist.is_empty() {
-        put_left(
+        put_text(
             ui,
             Rect::from_min_size(pos2(left, top + 26.0), vec2(width, 20.0)),
-            egui::Label::new(RichText::new(artist).size(13.0).color(colors.secondary))
-                .truncate()
-                .selectable(false),
+            artist,
+            13.0,
+            colors.secondary,
+            scroll,
         );
     }
     response.clicked().then_some(Command::Expand)
@@ -342,10 +345,11 @@ const POSITION_ROW: f32 = 22.0;
 const NO_POSITION_ROW: f32 = 6.0;
 /// Room between the playback buttons and the volume row.
 const VOLUME_GAP: f32 = 14.0;
-/// Size of the playback buttons.
+/// Size of the playback buttons, and their widest in a widened panel.
 const BUTTON_SIZE: egui::Vec2 = vec2(36.0, 28.0);
-/// Gap between the playback buttons: the five of them span the column, so
-/// that they end where the buttons above and below them do.
+const BUTTON_MAX_WIDTH: f32 = 60.0;
+/// Least gap between the playback buttons: the five of them span the column,
+/// so that they end where the buttons above and below them do.
 const BUTTON_GAP: f32 = (COLUMN_WIDTH - 5.0 * BUTTON_SIZE.x) / 4.0;
 /// Size of the small buttons (close, pin, settings, mute).
 const SMALL_BUTTON_SIZE: egui::Vec2 = vec2(28.0, 24.0);
@@ -370,6 +374,22 @@ const WHEEL_STEP: f32 = 0.02;
 /// points (touchpads): what egui makes of one notch of a wheel.
 const POINTS_PER_STEP: f32 = 40.0;
 
+/// A title that does not fit scrolls while the pointer is on the panel: how
+/// fast (points per second), how often it is drawn, and how long it rests
+/// at its start and its end (seconds).
+const SCROLL_SPEED: f32 = 60.0;
+const SCROLL_FRAME: Duration = Duration::from_millis(16);
+const SCROLL_REST: f32 = 1.0;
+
+/// Width of a playback button and the gap after it: together, five of them
+/// span the column. A widened panel gets wider buttons first, then wider
+/// gaps.
+fn playback_buttons(appearance: &Appearance) -> (f32, f32) {
+    let column = COLUMN_WIDTH + f32::from(appearance.extra_width);
+    let width = ((column - 4.0 * BUTTON_GAP) / 5.0).min(BUTTON_MAX_WIDTH);
+    (width, (column - 5.0 * width) / 4.0)
+}
+
 /// Top of the playback buttons, from the top of the content.
 fn buttons_top(appearance: &Appearance) -> f32 {
     HEADER_HEIGHT
@@ -382,11 +402,12 @@ fn buttons_top(appearance: &Appearance) -> f32 {
 
 /// Width of the column right of the cover art.
 fn column_width(appearance: &Appearance) -> f32 {
-    if !appearance.show_volume && appearance.show_shuffle_repeat {
-        COLUMN_WIDTH + SETTINGS_ROOM
+    let settings_room = if !appearance.show_volume && appearance.show_shuffle_repeat {
+        SETTINGS_ROOM
     } else {
-        COLUMN_WIDTH
-    }
+        0.0
+    };
+    COLUMN_WIDTH + f32::from(appearance.extra_width) + settings_room
 }
 
 /// Height of the content (the panel without its margins), which is also
@@ -530,18 +551,12 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
         Some(track) => (track.title.as_str(), track.artist.as_str()),
         None => (labels.nothing_playing.as_str(), ""),
     };
-    // Long titles are cut with "…" instead of wrapping out of the panel.
+    // Long titles are cut with "…" instead of wrapping out of the panel,
+    // and scroll while the pointer is on it.
+    let scroll = ui.rect_contains_pointer(rect);
     let text_width = pin.left() - 4.0 - left;
     let title_rect = Rect::from_min_size(pos2(left, top - 2.0), vec2(text_width, 24.0));
-    put_left(
-        ui,
-        title_rect,
-        // Not selectable: a selectable label takes the drags meant for
-        // moving the pinned flyout.
-        egui::Label::new(RichText::new(title).size(18.0).color(colors.text))
-            .truncate()
-            .selectable(false),
-    );
+    put_text(ui, title_rect, title, 18.0, colors.text, scroll);
     // The player button at the right end of the artist's row.
     let player_button = view.player_label().map(|label| {
         // One line, ending in "…" when the name is too long.
@@ -574,13 +589,7 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
     if !artist.is_empty() {
         let artist_rect =
             Rect::from_min_size(pos2(left, title_rect.bottom()), vec2(artist_width, 20.0));
-        put_left(
-            ui,
-            artist_rect,
-            egui::Label::new(RichText::new(artist).size(14.0).color(colors.secondary))
-                .truncate()
-                .selectable(false),
-        );
+        put_text(ui, artist_rect, artist, 14.0, colors.secondary, scroll);
     }
 
     // The position in the track, with the time played on the left and the
@@ -633,10 +642,14 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
     // Playback buttons. The icons are drawn as shapes rather than text:
     // egui's bundled fonts have no media symbols, and shapes stay sharp at
     // every scale. Shuffle and repeat show whether they are on, and are
-    // grayed out when the player cannot change them; all of them are
-    // grayed out when no player is there.
+    // grayed out when the player cannot change them; so are the others
+    // when it does not accept them, or no player is there.
     let playing = track.is_some_and(|t| t.status == PlaybackStatus::Playing);
-    let player = track.is_some().then_some(colors.text);
+    let accepts = |accepts: fn(&Accepts) -> bool| {
+        track
+            .is_some_and(|track| accepts(&track.accepts))
+            .then_some(colors.text)
+    };
     let shuffle = track.and_then(|t| t.shuffle);
     let repeat = track.and_then(|t| t.repeat);
     let toggle_color = |on: Option<bool>| match on {
@@ -658,17 +671,23 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
             false,
             Icon::Previous,
             &labels.previous,
-            player,
+            accepts(|accepts| accepts.previous),
             Some(Command::Previous),
         ),
         (
             false,
             if playing { Icon::Pause } else { Icon::Play },
             &labels.play_pause,
-            player,
+            accepts(|accepts| accepts.play_pause),
             Some(Command::TogglePlayPause),
         ),
-        (false, Icon::Next, &labels.next, player, Some(Command::Next)),
+        (
+            false,
+            Icon::Next,
+            &labels.next,
+            accepts(|accepts| accepts.next),
+            Some(Command::Next),
+        ),
         (
             true,
             if repeat == Some(RepeatMode::Track) {
@@ -684,10 +703,11 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
     let shown = buttons
         .into_iter()
         .filter(|(toggle, ..)| appearance.show_shuffle_repeat || !toggle);
+    let (button_width, button_gap) = playback_buttons(appearance);
     for (i, (_, icon, name, color, cmd)) in shown.enumerate() {
         let r = Rect::from_min_size(
-            pos2(left + i as f32 * (BUTTON_SIZE.x + BUTTON_GAP), buttons_top),
-            BUTTON_SIZE,
+            pos2(left + i as f32 * (button_width + button_gap), buttons_top),
+            vec2(button_width, BUTTON_SIZE.y),
         );
         if button(ui, r, icon, name, color, style, &mut on_control) {
             command = cmd;
@@ -757,7 +777,9 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
         let steps = wheel_steps(ui, &response);
         // Over 100% already, a step up must not bring it down to 100%.
         if steps < 0 || (steps > 0 && volume.level < 1.0) {
-            let stepped = (volume.level + steps as f32 * WHEEL_STEP).clamp(0.0, 1.0);
+            // Nor may a step down from there.
+            let most = volume.level.max(1.0);
+            let stepped = (volume.level + steps as f32 * WHEEL_STEP).clamp(0.0, most);
             command = Some(Command::SetVolume((stepped * 100.0).round() / 100.0));
         }
         let label = if volume.muted {
@@ -1148,13 +1170,67 @@ fn paint_cover(ui: &Ui, art: &Arc<Cover>, rect: Rect, corner: u8) -> bool {
     true
 }
 
-/// Adds `widget` at the left edge of `rect`, vertically centered
-/// (`Ui::put` would center it horizontally as well).
-fn put_left(ui: &mut Ui, rect: Rect, widget: impl egui::Widget) {
+/// Writes one line of text (the title, the artist) at the left edge of
+/// `rect`, vertically centered. One that is too long ends in "…", or with
+/// `scroll` moves along to its end and starts over.
+fn put_text(ui: &mut Ui, rect: Rect, text: &str, size: f32, color: Color32, scroll: bool) {
+    // Where it lies says which text it is; a new one starts over.
+    let id = egui::Id::unique(("flexflyout-scroll", size as u32));
+    let started = ui.data(|data| data.get_temp::<(String, f64)>(id));
+    if scroll {
+        let font = FontId::proportional(size);
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+        let hidden = galley.size().x - rect.width();
+        if hidden > 0.0 {
+            let now = ui.input(|input| input.time);
+            let started = started.filter(|(of, _)| of == text).map(|(_, at)| at);
+            if started.is_none() {
+                ui.data_mut(|data| data.insert_temp(id, (text.to_owned(), now)));
+            }
+            let elapsed = (now - started.unwrap_or(now)) as f32;
+            let (offset, next) = scroll_offset(elapsed, hidden);
+            let pos = pos2(
+                rect.left() - offset,
+                rect.center().y - galley.size().y / 2.0,
+            );
+            ui.painter().with_clip_rect(rect).galley(pos, galley, color);
+            // It is still a label to screen readers.
+            ui.allocate_rect(rect, Sense::hover())
+                .widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+            ui.ctx().request_repaint_after(next);
+            return;
+        }
+    }
+    if started.is_some() {
+        ui.data_mut(|data| data.remove::<(String, f64)>(id));
+    }
+    // `Ui::put` would center it horizontally as well.
     let layout = egui::Layout::left_to_right(egui::Align::Center);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(layout), |ui| {
-        ui.add(widget)
+        // Not selectable: a selectable label takes the drags meant for
+        // moving the pinned flyout.
+        ui.add(
+            egui::Label::new(RichText::new(text).size(size).color(color))
+                .truncate()
+                .selectable(false),
+        )
     });
+}
+
+/// How far a text with `hidden` points out of sight has moved `elapsed`
+/// seconds after it began to scroll, and when to draw it next: it rests at
+/// its start, moves until its end shows, rests there and starts over.
+fn scroll_offset(elapsed: f32, hidden: f32) -> (f32, Duration) {
+    let moving = hidden / SCROLL_SPEED;
+    let at = elapsed.max(0.0) % (SCROLL_REST + moving + SCROLL_REST);
+    let rest = |until: f32| Duration::from_secs_f32((until - at).max(0.0)).max(SCROLL_FRAME);
+    if at < SCROLL_REST {
+        (0.0, rest(SCROLL_REST))
+    } else if at < SCROLL_REST + moving {
+        ((at - SCROLL_REST) * SCROLL_SPEED, SCROLL_FRAME)
+    } else {
+        (hidden, rest(SCROLL_REST + moving + SCROLL_REST))
+    }
 }
 
 /// Icons of the buttons.
@@ -1580,6 +1656,25 @@ mod tests {
     }
 
     #[test]
+    fn a_control_the_player_does_not_accept_now_does_nothing() {
+        let now = Instant::now();
+        let track = NowPlaying {
+            accepts: Accepts {
+                next: false,
+                ..Accepts::default()
+            },
+            ..track(now)
+        };
+        let labels = labels();
+        let mut harness = harness(&track, &labels, now);
+        for name in ["Next", "Previous"] {
+            harness.get_by_label(name).click();
+            harness.run();
+        }
+        assert_eq!(harness.state(), &[Command::Previous]);
+    }
+
+    #[test]
     fn clicking_the_bars_seeks_and_sets_the_volume() {
         let now = Instant::now();
         let track = track(now);
@@ -1771,6 +1866,77 @@ mod tests {
         };
         assert_eq!(without(compact), vec2(362.0, 126.0));
         assert_eq!(without(|a| a.show_shuffle_repeat = false), panel_size(&all));
+    }
+
+    #[test]
+    fn a_widened_panel_gives_the_room_to_the_title_and_keeps_its_edges() {
+        let now = Instant::now();
+        let track = track(now);
+        let labels = labels();
+        let default = panel_size(&DEFAULT);
+        let mut last = 0.0;
+        for extra_width in [0, 40, 300] {
+            let appearance = Appearance {
+                extra_width,
+                ..Appearance::default()
+            };
+            let extra = f32::from(extra_width);
+            assert_eq!(panel_size(&appearance), default + vec2(extra, 0.0));
+            let compact = compact_size(&DEFAULT) + vec2(extra, 0.0);
+            assert_eq!(compact_size(&appearance), compact);
+            let harness = harness_with(&track, &labels, now, false, &appearance);
+            let rect = |name: &str| harness.get_by_label(name).rect();
+            assert!((rect("Shuffle").left() - rect("Mute").left()).abs() < 0.01);
+            assert!((rect("Repeat").right() - rect("Settings").right()).abs() < 0.01);
+            assert!(rect("Next").left() > rect("Play / pause").right());
+            assert!(rect("Volume").width() > last);
+            last = rect("Volume").width();
+        }
+    }
+
+    #[test]
+    fn a_long_title_scrolls_under_the_pointer_only() {
+        let now = Instant::now();
+        let labels = labels();
+        let title = "A title much too long for the room there is in the panel";
+        let track = NowPlaying {
+            title: title.into(),
+            timeline: None,
+            ..track(now)
+        };
+        let mut harness = harness(&track, &labels, now);
+        let scrolling = |harness: &Harness<'_, Vec<Command>>| {
+            let id = egui::Id::unique(("flexflyout-scroll", 18_u32));
+            harness
+                .ctx
+                .data(|data| data.get_temp::<(String, f64)>(id))
+                .is_some()
+        };
+        harness.get_by_label(title);
+        assert!(!scrolling(&harness));
+        harness.hover_at(pos2(60.0, 60.0));
+        harness.step();
+        harness.step();
+        assert!(scrolling(&harness));
+        harness.get_by_label(title);
+        harness.event(egui::Event::PointerGone);
+        harness.step();
+        harness.step();
+        assert!(!scrolling(&harness));
+    }
+
+    #[test]
+    fn scrolling_rests_at_both_ends_and_starts_over() {
+        let hidden = 90.0;
+        assert_eq!(scroll_offset(0.0, hidden).0, 0.0);
+        assert_eq!(
+            scroll_offset(0.25, hidden),
+            (0.0, Duration::from_millis(750))
+        );
+        // One second of moving, after the rest.
+        assert_eq!(scroll_offset(2.0, hidden), (60.0, SCROLL_FRAME));
+        assert_eq!(scroll_offset(3.0, hidden).0, hidden);
+        assert_eq!(scroll_offset(3.5, hidden).0, 0.0);
     }
 
     #[test]

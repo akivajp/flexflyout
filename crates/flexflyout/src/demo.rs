@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use flexflyout_core::{Cover, NowPlaying, PlaybackStatus, RepeatMode, Timeline, Volume};
+use flexflyout_core::{Accepts, Cover, NowPlaying, PlaybackStatus, RepeatMode, Timeline, Volume};
 
 use crate::message::{Message, Trigger};
 
@@ -77,6 +77,7 @@ pub fn spawn(cycles: u32, send: impl Fn(Message) + Send + 'static) {
                         RepeatMode::Track
                     }),
                     shuffle: (n < 2).then_some(n == 0),
+                    accepts: Accepts::default(),
                 })));
                 // 20%, 40%, … with every fourth one muted.
                 send(Message::Volume(Volume {

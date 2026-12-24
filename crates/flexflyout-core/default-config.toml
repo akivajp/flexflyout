@@ -93,6 +93,11 @@ accent = "#5aa0ff"
 # Roundness of the panel's corners, from 0 (square) to 32.
 corner_radius = 14
 
+# Extra width of the flyout and of the small panel of a new track, from 0 to
+# 300 pixels at the normal size: more room for long titles. (Titles that are
+# cut scroll while the mouse pointer is on the panel.)
+extra_width = 0
+
 # The parts to show; the panel gets smaller without them.
 show_cover_art = true
 show_position = true

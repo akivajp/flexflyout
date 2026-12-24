@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use flexflyout_core::{
-    Change, Changes, Command, Cover, MAX_TRACK_LENGTH, NowPlaying, PlaybackStatus, Player,
+    Accepts, Change, Changes, Command, Cover, MAX_TRACK_LENGTH, NowPlaying, PlaybackStatus, Player,
     RepeatMode, Timeline, playback_rate,
 };
 use zbus::MatchRule;
@@ -514,6 +514,14 @@ fn read_track(current: &Current, covers: &mut CoverCache) -> Option<NowPlaying> 
             _ => RepeatMode::Off,
         });
     let shuffle = proxy.get_property::<bool>("Shuffle").ok();
+    // Players that do not tell are taken to accept them.
+    let can = |name| proxy.get_property::<bool>(name).unwrap_or(true);
+    let control = can("CanControl");
+    let accepts = Accepts {
+        previous: control && can("CanGoPrevious"),
+        play_pause: control && (can("CanPause") || can("CanPlay")),
+        next: control && can("CanGoNext"),
+    };
     let cover = metadata
         .get("mpris:artUrl")
         .and_then(|value| match &**value {
@@ -529,6 +537,7 @@ fn read_track(current: &Current, covers: &mut CoverCache) -> Option<NowPlaying> 
         timeline,
         repeat,
         shuffle,
+        accepts,
     })
 }
 

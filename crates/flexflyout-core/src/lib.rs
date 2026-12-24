@@ -47,6 +47,31 @@ pub struct NowPlaying {
     pub repeat: Option<RepeatMode>,
     /// Whether shuffle is on, or `None` if the player cannot change it.
     pub shuffle: Option<bool>,
+    /// Which playback controls the player accepts now.
+    pub accepts: Accepts,
+}
+
+/// Which playback controls the player accepts now: a video on a web page
+/// often has no next one, say. All of them unless the player says
+/// otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Accepts {
+    /// [`Command::Previous`].
+    pub previous: bool,
+    /// [`Command::TogglePlayPause`].
+    pub play_pause: bool,
+    /// [`Command::Next`].
+    pub next: bool,
+}
+
+impl Default for Accepts {
+    fn default() -> Self {
+        Self {
+            previous: true,
+            play_pause: true,
+            next: true,
+        }
+    }
 }
 
 impl NowPlaying {

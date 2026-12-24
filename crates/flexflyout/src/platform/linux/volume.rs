@@ -53,9 +53,9 @@ pub struct VolumeControl {
 }
 
 impl VolumeControl {
-    /// Sets the volume (0.0 to 1.0).
+    /// Sets the volume (0.0 to 1.0, or more when stepping down from there).
     pub fn set_level(&self, level: f32) {
-        let _ = self.requests.send(Request::SetLevel(level.clamp(0.0, 1.0)));
+        let _ = self.requests.send(Request::SetLevel(level.max(0.0)));
     }
 
     /// Mutes, or unmutes.

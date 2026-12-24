@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use flexflyout_core::{
-    Change, Changes, Command, Cover, MAX_TRACK_LENGTH, NowPlaying, PlaybackStatus, Player,
+    Accepts, Change, Changes, Command, Cover, MAX_TRACK_LENGTH, NowPlaying, PlaybackStatus, Player,
     RepeatMode, Timeline, playback_rate,
 };
 use windows::ApplicationModel::AppInfo;
@@ -470,6 +470,7 @@ struct Playback {
     status: PlaybackStatus,
     repeat: Option<RepeatMode>,
     shuffle: Option<bool>,
+    accepts: Accepts,
     seekable: bool,
     /// The speed it plays at.
     rate: f32,
@@ -508,10 +509,23 @@ fn read_playback(session: &Session) -> Playback {
             .and_then(|info| info.IsShuffleActive().and_then(|on| on.Value()).ok())
             .unwrap_or(false)
     });
+    // A player that does not tell (or tells nothing at all) is taken to
+    // accept them.
+    let accepts = match &controls {
+        Some(_) => Accepts {
+            previous: enabled(|c| c.IsPreviousEnabled()),
+            play_pause: enabled(|c| c.IsPlayPauseToggleEnabled())
+                || enabled(|c| c.IsPlayEnabled())
+                || enabled(|c| c.IsPauseEnabled()),
+            next: enabled(|c| c.IsNextEnabled()),
+        },
+        None => Accepts::default(),
+    };
     Playback {
         status,
         repeat,
         shuffle,
+        accepts,
         seekable: enabled(|c| c.IsPlaybackPositionEnabled()),
         rate: playback_rate(
             info.as_ref()
@@ -597,6 +611,7 @@ fn read_track(
         status,
         repeat,
         shuffle,
+        accepts,
         seekable,
         rate,
     } = read_playback(session);
@@ -607,6 +622,7 @@ fn read_track(
             timeline,
             repeat,
             shuffle,
+            accepts,
             ..known.clone()
         }));
     }
@@ -629,6 +645,7 @@ fn read_track(
         timeline,
         repeat,
         shuffle,
+        accepts,
     }))
 }
 

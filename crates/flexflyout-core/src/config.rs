@@ -132,6 +132,9 @@ pub enum NewTrackShow {
 /// Largest corner radius, in points (the panel is 164 points tall at most).
 pub const MAX_CORNER_RADIUS: u8 = 32;
 
+/// Most the panels can be widened, in points.
+pub const MAX_EXTRA_WIDTH: u16 = 300;
+
 /// The panel's colors, shape and parts.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
@@ -143,6 +146,8 @@ pub struct Appearance {
     pub accent: String,
     /// Roundness of the panel's corners, in points (0 = square).
     pub corner_radius: u8,
+    /// Extra width of the panels, in points, for longer titles.
+    pub extra_width: u16,
     /// Whether to show the cover art.
     pub show_cover_art: bool,
     /// Whether to show the position in the track (the seek bar).
@@ -159,6 +164,7 @@ impl Default for Appearance {
             theme: Theme::default(),
             accent: DEFAULT_ACCENT.to_owned(),
             corner_radius: 14,
+            extra_width: 0,
             show_cover_art: true,
             show_position: true,
             show_shuffle_repeat: true,
@@ -680,8 +686,9 @@ impl Config {
 
 /// The whole numbers of the settings, by section and key, with the range
 /// each must be in.
-const INTEGERS: [(&str, &str, i64, i64); 9] = [
+const INTEGERS: [(&str, &str, i64, i64); 10] = [
     ("appearance", "corner_radius", 0, MAX_CORNER_RADIUS as i64),
+    ("appearance", "extra_width", 0, MAX_EXTRA_WIDTH as i64),
     ("timing", "fade_in_ms", 0, MAX_FADE_MS as i64),
     ("timing", "hold_ms", 0, i64::MAX),
     ("timing", "fade_out_ms", 0, MAX_FADE_MS as i64),
