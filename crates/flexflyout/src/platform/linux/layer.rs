@@ -28,10 +28,18 @@ use smithay_client_toolkit::seat::pointer::{
 use smithay_client_toolkit::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     Shape, WpCursorShapeDeviceV1,
 };
+use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
 use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
 use smithay_client_toolkit::seat::relative_pointer::{
     RelativeMotionEvent, RelativePointerHandler, RelativePointerState,
 };
+use smithay_client_toolkit::seat::touch::TouchHandler;
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -40,7 +48,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
 };
 use smithay_client_toolkit::{delegate_registry, registry_handlers};
 use wayland_client::globals::GlobalList;
-use wayland_client::protocol::{wl_output, wl_pointer, wl_seat, wl_surface};
+use wayland_client::protocol::{wl_output, wl_pointer, wl_seat, wl_surface, wl_touch};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols_plasma::output_order::v1::client::kde_output_order_v1::{
     self, KdeOutputOrderV1,
@@ -270,10 +278,58 @@ struct Gpu {
     format: wgpu::TextureFormat,
 }
 
+/// The steps per unit of the fractional scales the compositor sends.
+const SCALE_STEPS: f32 = 120.0;
+
+/// What draws a surface at the output's exact scale, such as 1.25 or 1.5
+/// (fractional-scale-v1 with viewporter): the compositor tells the scale,
+/// and the viewport says how large the buffer shows. With whole scales only
+/// (the compositor lacks them), a buffer of twice the size is scaled down
+/// on such outputs, which blurs the text.
+struct ExactScale {
+    viewport: WpViewport,
+    scale: WpFractionalScaleV1,
+}
+
+impl Drop for ExactScale {
+    fn drop(&mut self) {
+        self.scale.destroy();
+        self.viewport.destroy();
+    }
+}
+
+/// The globals [`ExactScale`] is made with.
+struct ExactScaling {
+    manager: WpFractionalScaleManagerV1,
+    viewporter: WpViewporter,
+}
+
+impl ExactScaling {
+    /// For `surface`, which must outlive it.
+    fn of(&self, surface: &wl_surface::WlSurface, queue: &QueueHandle<Wayland>) -> ExactScale {
+        ExactScale {
+            viewport: self.viewporter.get_viewport(surface, queue, ()),
+            scale: self
+                .manager
+                .get_fractional_scale(surface, queue, surface.clone()),
+        }
+    }
+}
+
+/// The size of the buffer for a surface of `size` logical pixels at
+/// `scale`, rounded as fractional-scale-v1 says.
+fn buffer_size(size: (u32, u32), scale: f32) -> (u32, u32) {
+    let pixels = |logical: u32| ((logical as f32 * scale).round() as u32).max(1);
+    (pixels(size.0), pixels(size.1))
+}
+
 /// The surface while the flyout is shown.
 struct Shown {
     /// Dropped before `layer`: the wgpu surface draws into it.
     target: Option<wgpu::Surface<'static>>,
+    /// `None` where the compositor offers whole scales only. Dropped
+    /// before `layer`, whose surface it belongs to.
+    exact: Option<ExactScale>,
     layer: LayerSurface,
     /// Where the host wants it.
     placement: Placement,
@@ -287,8 +343,9 @@ struct Shown {
     size: (u32, u32),
     /// The size the wgpu surface is configured for (buffer pixels).
     target_size: (u32, u32),
-    /// The output's integer scale (buffer pixels per logical pixel).
-    scale: i32,
+    /// The output's scale (buffer pixels per logical pixel): a whole
+    /// number without `exact`.
+    scale: f32,
 }
 
 /// The outputs in the order the desktop places its things on them, the
@@ -357,6 +414,15 @@ impl Cursor {
     }
 }
 
+/// A finger on the flyout.
+#[derive(Clone, Copy, Debug)]
+struct Finger {
+    /// The touch point's ID.
+    id: i32,
+    /// Where it is, in egui points.
+    at: egui::Pos2,
+}
+
 /// The Wayland side of the flyout.
 pub struct Wayland {
     connection: Connection,
@@ -366,7 +432,16 @@ pub struct Wayland {
     seats: SeatState,
     compositor: CompositorState,
     layer_shell: LayerShell,
+    /// Exact scales, where the compositor offers them.
+    exact_scaling: Option<ExactScaling>,
+    /// The scale the flyout was last drawn at, which the next surface
+    /// starts with (the compositor tells it only after it is shown).
+    last_scale: f32,
     pointer: Option<wl_pointer::WlPointer>,
+    touch: Option<wl_touch::WlTouch>,
+    /// The finger on the flyout, which acts as the mouse with its left
+    /// button down (further fingers are ignored).
+    finger: Option<Finger>,
     /// The shape of the pointer over the flyout.
     cursor: Cursor,
     /// Relative pointer motion, which moves a dragged flyout (positions on
@@ -433,6 +508,17 @@ impl Wayland {
                 .ok(),
             ..Cursor::default()
         };
+        let exact_scaling = globals
+            .bind::<WpFractionalScaleManagerV1, _, _>(&queue, 1..=1, ())
+            .and_then(|manager| {
+                let viewporter = globals.bind::<WpViewporter, _, _>(&queue, 1..=1, ())?;
+                Ok(ExactScaling {
+                    manager,
+                    viewporter,
+                })
+            })
+            .inspect_err(|err| log::info!("drawing at whole scales only: {err}"))
+            .ok();
         // Only KDE Plasma has it; the primary output is unknown elsewhere.
         let order_source = globals
             .bind::<KdeOutputOrderV1, _, _>(&queue, 1..=1, ())
@@ -445,7 +531,11 @@ impl Wayland {
             queue,
             compositor,
             layer_shell,
+            exact_scaling,
+            last_scale: 1.0,
             pointer: None,
+            touch: None,
+            finger: None,
             cursor,
             relative: Some((relative, None)),
             remainder: (0.0, 0.0),
@@ -467,9 +557,9 @@ impl Wayland {
         })
     }
 
-    /// Whether the mouse pointer rests on the flyout.
+    /// Whether the mouse pointer (or a finger) rests on the flyout.
     pub fn pointer_inside(&self) -> bool {
-        self.shown.is_some() && self.pointer_inside
+        self.shown.is_some() && (self.pointer_inside || self.finger.is_some())
     }
 
     /// The size (logical pixels) of the output `index`, or else of the one
@@ -545,16 +635,21 @@ impl Wayland {
         apply(&layer, &applied);
         // The first commit carries no buffer; the compositor answers with
         // a configure, after which the surface can be drawn.
+        let exact = self
+            .exact_scaling
+            .as_ref()
+            .map(|scaling| scaling.of(layer.wl_surface(), &self.queue));
         layer.commit();
         self.shown = Some(Shown {
             target: None,
+            exact,
             layer,
             placement,
             applied,
             configured: false,
             size: (placement.width, placement.height),
             target_size: (0, 0),
-            scale: 1,
+            scale: self.last_scale,
         });
     }
 
@@ -573,6 +668,7 @@ impl Wayland {
     /// is gone.
     fn forget_pointer(&mut self) {
         self.pointer_inside = false;
+        self.finger = None;
         self.pressed_at = None;
         self.dragging = false;
         self.dragged = (0, 0);
@@ -607,6 +703,20 @@ impl Wayland {
             shown.applied = moved(shown.placement, self.dragged);
             apply(&shown.layer, &shown.applied);
             shown.layer.commit();
+        }
+    }
+
+    /// The compositor told the scale to draw `surface` at.
+    fn set_scale(&mut self, surface: &wl_surface::WlSurface, scale: f32) {
+        if let Some(shown) = self
+            .shown
+            .as_mut()
+            .filter(|shown| shown.layer.wl_surface() == surface)
+            && shown.scale != scale
+        {
+            log::info!("drawing at the scale {scale}");
+            // The next frame, which this event brings about, takes it.
+            shown.scale = scale;
         }
     }
 
@@ -656,16 +766,14 @@ impl Wayland {
             configure_target(shown, self.gpu.as_ref()?);
         }
         // The scale can change without a configure: keep the buffer in step.
-        let pixels = (
-            shown.size.0 * shown.scale as u32,
-            shown.size.1 * shown.scale as u32,
-        );
+        let pixels = buffer_size(shown.size, shown.scale);
         if shown.target_size != pixels {
             configure_target(shown, self.gpu.as_ref()?);
         }
         let gpu = self.gpu.as_mut()?;
         let target = shown.target.as_ref()?;
-        let scale = shown.scale as f32;
+        let scale = shown.scale;
+        self.last_scale = scale;
         let size_points = egui::vec2(
             shown.size.0 as f32 / self.zoom,
             shown.size.1 as f32 / self.zoom,
@@ -836,14 +944,24 @@ fn configure_target(shown: &mut Shown, gpu: &Gpu) {
         .into_iter()
         .find(|mode| capabilities.present_modes.contains(mode))
         .unwrap_or(wgpu::PresentMode::Fifo);
-    shown.layer.wl_surface().set_buffer_scale(shown.scale);
+    match &shown.exact {
+        // The buffer keeps the scale 1 and shows at the surface's size.
+        Some(exact) => exact
+            .viewport
+            .set_destination(shown.size.0 as i32, shown.size.1 as i32),
+        None => shown
+            .layer
+            .wl_surface()
+            .set_buffer_scale(shown.scale as i32),
+    }
+    let (width, height) = buffer_size(shown.size, shown.scale);
     target.configure(
         &gpu.device,
         &wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: gpu.format,
-            width: shown.size.0 * shown.scale as u32,
-            height: shown.size.1 * shown.scale as u32,
+            width,
+            height,
             present_mode,
             desired_maximum_frame_latency: 2,
             alpha_mode,
@@ -851,10 +969,7 @@ fn configure_target(shown: &mut Shown, gpu: &Gpu) {
             color_space: wgpu::SurfaceColorSpace::Auto,
         },
     );
-    shown.target_size = (
-        shown.size.0 * shown.scale as u32,
-        shown.size.1 * shown.scale as u32,
-    );
+    shown.target_size = (width, height);
 }
 
 impl LayerShellHandler for Wayland {
@@ -913,16 +1028,9 @@ impl CompositorHandler for Wayland {
         surface: &wl_surface::WlSurface,
         factor: i32,
     ) {
-        if let Some(shown) = self
-            .shown
-            .as_mut()
-            .filter(|shown| shown.layer.wl_surface() == surface)
-            && shown.scale != factor
-        {
-            shown.scale = factor.max(1);
-            if let Some(gpu) = &self.gpu {
-                configure_target(shown, gpu);
-            }
+        // The exact scale, where the compositor tells it, comes on its own.
+        if self.shown.as_ref().is_some_and(|s| s.exact.is_none()) {
+            self.set_scale(surface, factor.max(1) as f32);
         }
     }
 
@@ -989,6 +1097,12 @@ impl SeatHandler for Wayland {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if capability == Capability::Touch && self.touch.is_none() {
+            match self.seats.get_touch(queue, &seat) {
+                Ok(touch) => self.touch = Some(touch),
+                Err(err) => log::warn!("no touch screen: {err}"),
+            }
+        }
         if capability == Capability::Pointer && self.pointer.is_none() {
             match self.seats.get_pointer(queue, &seat) {
                 Ok(pointer) => {
@@ -1019,6 +1133,15 @@ impl SeatHandler for Wayland {
         _: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if capability == Capability::Touch
+            && let Some(touch) = self.touch.take()
+        {
+            // `release` came with version 3 of the seat.
+            if touch.version() >= 3 {
+                touch.release();
+            }
+            self.lift_finger(false);
+        }
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
@@ -1049,11 +1172,7 @@ impl PointerHandler for Wayland {
             if event.surface != surface {
                 continue;
             }
-            // Logical pixels to egui points.
-            let pos = egui::pos2(
-                event.position.0 as f32 / self.zoom,
-                event.position.1 as f32 / self.zoom,
-            );
+            let pos = self.to_points(event.position);
             match event.kind {
                 PointerEventKind::Enter { serial } => {
                     self.pointer_inside = true;
@@ -1111,6 +1230,120 @@ impl PointerHandler for Wayland {
                 }
             }
         }
+    }
+}
+
+/// A finger works as egui-winit makes it work elsewhere: as the mouse with
+/// its left button down, gone once it is lifted. It taps the buttons and
+/// drags the bars; it does not move a pinned flyout (that takes the relative
+/// motion that only a mouse reports).
+impl TouchHandler for Wayland {
+    fn down(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _serial: u32,
+        _time: u32,
+        surface: wl_surface::WlSurface,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        let on_flyout = self
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.layer.wl_surface() == &surface);
+        if !on_flyout || self.finger.is_some() {
+            return;
+        }
+        let at = self.to_points(position);
+        self.finger = Some(Finger { id, at });
+        self.events.push(egui::Event::PointerMoved(at));
+        self.events.push(finger_button(at, true));
+    }
+
+    fn up(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _serial: u32,
+        _time: u32,
+        id: i32,
+    ) {
+        if self.finger.is_some_and(|finger| finger.id == id) {
+            self.lift_finger(true);
+        }
+    }
+
+    fn motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _time: u32,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        let at = self.to_points(position);
+        if let Some(finger) = self.finger.as_mut().filter(|finger| finger.id == id) {
+            finger.at = at;
+            self.events.push(egui::Event::PointerMoved(at));
+        }
+    }
+
+    fn shape(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _: i32,
+        _: f64,
+        _: f64,
+    ) {
+    }
+
+    fn orientation(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _: i32,
+        _: f64,
+    ) {
+    }
+
+    /// The compositor took the touch over (a gesture of its own).
+    fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_touch::WlTouch) {
+        self.lift_finger(false);
+    }
+}
+
+impl Wayland {
+    /// A place on the surface (logical pixels) in egui points.
+    fn to_points(&self, (x, y): (f64, f64)) -> egui::Pos2 {
+        egui::pos2(x as f32 / self.zoom, y as f32 / self.zoom)
+    }
+
+    /// The finger left the flyout. Unless it was `lifted` on purpose, what
+    /// it was on is not clicked.
+    fn lift_finger(&mut self, lifted: bool) {
+        if let Some(finger) = self.finger.take() {
+            if lifted {
+                self.events.push(finger_button(finger.at, false));
+            }
+            self.events.push(egui::Event::PointerGone);
+        }
+    }
+}
+
+/// egui's event for a finger put down on the flyout, or lifted.
+fn finger_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
     }
 }
 
@@ -1179,6 +1412,39 @@ impl Dispatch<KdeOutputOrderV1, ()> for Wayland {
                 "the outputs in order, primary first: {:?}",
                 state.order.names
             );
+        }
+    }
+}
+
+/// The globals without events.
+macro_rules! no_events {
+    ($($interface:ty),+) => {$(
+        impl Dispatch<$interface, ()> for Wayland {
+            fn event(
+                _: &mut Self,
+                _: &$interface,
+                _: <$interface as Proxy>::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+    )+};
+}
+no_events!(WpFractionalScaleManagerV1, WpViewporter, WpViewport);
+
+impl Dispatch<WpFractionalScaleV1, wl_surface::WlSurface> for Wayland {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        surface: &wl_surface::WlSurface,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.set_scale(surface, scale as f32 / SCALE_STEPS);
         }
     }
 }
@@ -1396,6 +1662,15 @@ mod tests {
             Some((1920, 1080)),
         );
         assert_eq!(p.margins, (0, 0, -12, 784));
+    }
+
+    #[test]
+    fn the_buffer_has_the_outputs_exact_pixels() {
+        assert_eq!(buffer_size((400, 164), 1.0), (400, 164));
+        assert_eq!(buffer_size((400, 164), 1.25), (500, 205));
+        // 324 × 1.375 = 445.5 rounds away from zero.
+        assert_eq!(buffer_size((324, 72), 1.375), (446, 99));
+        assert_eq!(buffer_size((400, 164), 2.0), (800, 328));
     }
 
     #[test]
