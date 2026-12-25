@@ -476,6 +476,16 @@ impl Names {
         name.told.clone()
     }
 
+    /// Leaves out the player at the bus name `player`, which another one
+    /// with the same ID stands for now: its name is not needed, and a time to
+    /// ask for it again that nobody keeps would come up over and over. It is
+    /// asked anew when it is listed again.
+    fn skip(&mut self, player: &str) {
+        if self.0.get(player).is_some_and(|name| name.told.is_none()) {
+            self.0.remove(player);
+        }
+    }
+
     /// When to ask a player again that has not told its name, if any.
     fn next_try(&self) -> Option<Instant> {
         self.0
@@ -514,6 +524,7 @@ fn list_players(
     for name in names {
         let id = player_id(&name).to_owned();
         if players.iter().any(|player| player.id == id) {
+            known.skip(&name);
             continue;
         }
         let name = known
@@ -982,6 +993,23 @@ mod tests {
         }
         assert_eq!(names.next_try(), None);
         assert_eq!(names.get("b", much_later, || panic!("given up")), None);
+    }
+
+    #[test]
+    fn a_player_another_one_stands_for_is_not_waited_for() {
+        let start = Instant::now();
+        let mut names = Names::default();
+        let told = Some("Player".to_owned());
+        assert_eq!(names.get("a.instance1", start, || None), None);
+        assert_eq!(names.get("a.instance2", start, || told.clone()), told);
+        // Or its time to be asked would be over for good, and the thread
+        // would never sleep again.
+        names.skip("a.instance1");
+        assert_eq!(names.next_try(), None);
+        // A name that was told is kept.
+        names.skip("a.instance2");
+        let known = names.get("a.instance2", start, || panic!("known"));
+        assert_eq!(known, told);
     }
 
     /// Serves `body` as an image on a local port to every request, and
