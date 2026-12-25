@@ -27,6 +27,7 @@ use crate::platform::windows::tray::{self, TrayCommand};
 use crate::platform::windows::volume::{self, VolumeControl};
 use crate::platform::windows::window::{self, FlyoutWindow};
 use crate::platform::windows::{autostart, monitor, native_osd, theme};
+use crate::settings::{SAVE_AT_END, Saver};
 
 /// Distance kept from the Windows volume indicator, in pixels at 100%.
 const NATIVE_OSD_GAP: f32 = 12.0;
@@ -303,8 +304,11 @@ struct FlyoutApp {
     controls: Option<Controls>,
     window: FlyoutWindow,
     placement: SharedPlacement,
-    /// The settings file, where a dragged place is remembered.
+    /// The settings file, for the settings window.
     config_file: PathBuf,
+    /// Remembers a dragged place and the player chosen in it (until the
+    /// app ends).
+    saver: Option<Saver>,
     /// The language given on the command line, for the settings window.
     lang: Option<String>,
     show_via_egui: bool,
@@ -420,6 +424,7 @@ impl FlyoutApp {
             window,
             placement,
             config_file: options.config_file.clone(),
+            saver: Some(Saver::new(options.config_file.clone())),
             lang: options.lang.clone(),
             show_via_egui: options.show_via_egui,
             pending: None,
@@ -661,6 +666,13 @@ fn send(
 }
 
 impl eframe::App for FlyoutApp {
+    /// Lets a change made just before the end be written.
+    fn on_exit(&mut self) {
+        if let Some(saver) = self.saver.take() {
+            saver.finish(SAVE_AT_END);
+        }
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         // Fully transparent: only the rounded panel is visible.
         [0.0; 4]
@@ -810,15 +822,11 @@ impl FlyoutApp {
             &monitor::list(),
             monitor::cursor(),
         );
-        let config = Config {
-            display,
-            ..self.state.config.clone()
-        };
         // The settings file is watched: the new place comes back as new
         // settings, like a change made in the settings window.
-        match config.save(&self.config_file, &self.state.config) {
-            Ok(()) => log::info!("remembered the place: {:?}", config.display),
-            Err(err) => log::error!("cannot remember the place: {err}"),
+        log::info!("remembering the place: {display:?}");
+        if let Some(saver) = &self.saver {
+            saver.save_place(&display);
         }
     }
 
@@ -838,15 +846,15 @@ impl FlyoutApp {
                 crate::settings_window::open(&self.config_file, self.lang.as_deref());
             }
             (Command::ChoosePlayer(choice), _) => {
-                let before = self.state.choose_player(choice);
+                self.state.choose_player(choice);
                 let chosen = self.state.config.general.player().map(str::to_owned);
                 if let Some(controls) = &self.controls {
                     controls.media.choose(chosen);
                 }
                 // Kept for the next start; the reloaded settings change
                 // nothing more.
-                if let Err(err) = self.state.config.save(&self.config_file, &before) {
-                    log::error!("cannot save the player chosen: {err}");
+                if let Some(saver) = &self.saver {
+                    saver.save_player(&self.state.config.general.player);
                 }
             }
             // The whole flyout, where it goes, in place of the small panel.

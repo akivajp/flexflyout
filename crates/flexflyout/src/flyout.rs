@@ -150,14 +150,11 @@ impl FlyoutState {
     }
 
     /// Follows the `choice`-th player of the list shown (`None`: whichever
-    /// plays). Returns the settings before, for the host to save the
-    /// change against.
-    pub fn choose_player(&mut self, choice: Option<usize>) -> Config {
-        let before = self.config.clone();
+    /// plays). The host saves it.
+    pub fn choose_player(&mut self, choice: Option<usize>) {
         self.config.general.player = choice
             .and_then(|i| self.players.get(i))
             .map_or_else(|| "auto".to_owned(), |player| player.id.clone());
-        before
     }
 
     /// Takes in a message from a source.

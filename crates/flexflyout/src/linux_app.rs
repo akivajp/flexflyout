@@ -26,6 +26,7 @@ use crate::platform::linux::layer::{self, Wayland};
 use crate::platform::linux::media::{self, Media};
 use crate::platform::linux::volume::{self, VolumeControl};
 use crate::platform::linux::{desktop, native_osd, theme, tray};
+use crate::settings::{SAVE_AT_END, Saver};
 
 /// Distance kept from Plasma's volume popup, in logical pixels.
 const NATIVE_OSD_GAP: i32 = 12;
@@ -76,8 +77,10 @@ struct Host {
     exit: bool,
     /// Why and when the flyout was last asked to show, until it is drawn.
     pending: Option<(crate::message::Trigger, Instant)>,
-    /// The settings file, where a dragged place is remembered.
+    /// The settings file, for the settings window.
     config_file: PathBuf,
+    /// Remembers a dragged place and the player chosen in it.
+    saver: Saver,
     /// The language given on the command line, for the settings window.
     lang: Option<String>,
     /// Something came in since the last tick that the flyout may have to
@@ -197,6 +200,7 @@ pub fn run(
         exit: false,
         pending: None,
         config_file: options.config_file.clone(),
+        saver: Saver::new(options.config_file.clone()),
         lang: options.lang.clone(),
         changed: true,
         ticked: None,
@@ -215,6 +219,8 @@ pub fn run(
     // Also when the compositor went away (it crashed, or ended first at
     // logout): Plasma's volume popup must not stay hidden.
     native_osd::restore();
+    // Before a new process reads them.
+    host.saver.finish(SAVE_AT_END);
     if result.is_err() && options.demo.is_none() {
         // KWin comes back after a crash, on the same socket: a new process
         // waits for it there. (At logout, it finds no socket and ends.)
@@ -400,7 +406,7 @@ impl Host {
                 crate::settings_window::open(&self.config_file, self.lang.as_deref());
             }
             (Command::ChoosePlayer(choice), _) => {
-                let before = self.state.choose_player(choice);
+                self.state.choose_player(choice);
                 if let Some(controls) = &self.controls {
                     controls
                         .media
@@ -408,9 +414,7 @@ impl Host {
                 }
                 // Kept for the next start; the reloaded settings change
                 // nothing more.
-                if let Err(err) = self.state.config.save(&self.config_file, &before) {
-                    log::error!("cannot save the player chosen: {err}");
-                }
+                self.saver.save_player(&self.state.config.general.player);
             }
             // The next frame places and draws the whole flyout.
             (Command::Expand, _) => {}
@@ -448,16 +452,11 @@ impl Host {
             }
             None => dragged,
         };
-        let new = Config {
-            display: layer::display_moved(&config.display, dragged),
-            ..config.clone()
-        };
+        let display = layer::display_moved(&config.display, dragged);
         // The settings file is watched: the new place comes back as new
         // settings, like a change made in the settings window.
-        match new.save(&self.config_file, config) {
-            Ok(()) => log::info!("remembered the place: {:?}", new.display),
-            Err(err) => log::error!("cannot remember the place: {err}"),
-        }
+        log::info!("remembering the place: {display:?}");
+        self.saver.save_place(&display);
     }
 }
 

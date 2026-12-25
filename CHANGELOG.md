@@ -30,6 +30,9 @@ include breaking changes).
   tooltip).
 - Linux: a player that does not tell its name yet as it starts is asked again,
   instead of being listed by its ID for as long as it runs.
+- The player chosen on the flyout and the place it was dragged to are saved
+  also when another program (a virus scanner, a sync tool) holds the settings
+  file at that moment: writing it is tried again for up to a minute.
 
 ## [0.14.0] - 2026-12-24
 
