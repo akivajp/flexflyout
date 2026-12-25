@@ -1176,6 +1176,11 @@ fn paint_cover(ui: &Ui, art: &Arc<Cover>, rect: Rect, corner: u8) -> bool {
 /// `rect`, vertically centered. One that is too long ends in "…", or with
 /// `scroll` moves along to its end and starts over.
 fn put_text(ui: &mut Ui, rect: Rect, text: &str, size: f32, color: Color32, scroll: bool) {
+    // Some tags have line breaks, which would stack two halves of lines.
+    let one_line = text
+        .contains(['\n', '\r'])
+        .then(|| text.replace(['\n', '\r'], " "));
+    let text = one_line.as_deref().unwrap_or(text);
     // Where it lies says which text it is; a new one starts over.
     let id = egui::Id::unique(("flexflyout-scroll", size as u32));
     let started = ui.data(|data| data.get_temp::<(String, f64)>(id));
@@ -1919,6 +1924,32 @@ mod tests {
         harness.run();
         // MPRIS players ignore a position past the end.
         assert_eq!(harness.state().last(), Some(&Command::Seek(length)));
+    }
+
+    #[test]
+    fn a_title_of_several_lines_scrolls_in_one() {
+        let now = Instant::now();
+        let labels = labels();
+        let title = "A title much too long for the room\nthere is in the panel";
+        let track = NowPlaying {
+            title: title.into(),
+            timeline: None,
+            ..track(now)
+        };
+        let mut harness = harness(&track, &labels, now);
+        harness.hover_at(pos2(60.0, 60.0));
+        harness.step();
+        harness.step();
+        let tallest = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => Some(text.galley.rows.len()),
+                _ => None,
+            })
+            .max();
+        assert_eq!(tallest, Some(1));
     }
 
     #[test]

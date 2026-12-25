@@ -12,6 +12,7 @@ include breaking changes).
   flyout and the settings window save at the same moment.
 - Linux: dragging the position bar to its very end is no longer ignored with
   some tracks.
+- A title with a line break in it shows as one line also while it scrolls.
 
 ## [0.14.0] - 2026-12-24
 
