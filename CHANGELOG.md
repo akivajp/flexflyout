@@ -19,6 +19,8 @@ include breaking changes).
 - The settings window takes in a change made elsewhere at the same time (the
   flyout dragged, say), and reads a file again that another program held for a
   moment.
+- Linux (KDE Plasma): with the chosen monitor unplugged, the flyout shows on
+  the primary one, as on Windows.
 
 ## [0.14.0] - 2026-12-24
 

@@ -320,13 +320,11 @@ impl Host {
         // A number names the output. KDE Plasma tells which is the primary
         // one; elsewhere, and for "cursor", the compositor picks it (KWin:
         // the active one, which follows the mouse pointer).
-        let output = match display.monitor {
-            Monitor::Number(n) => {
-                Some(n as usize - 1).filter(|&i| i < self.wayland.output_names().len())
-            }
-            Monitor::Primary => self.wayland.primary_output(),
-            Monitor::Cursor => None,
-        };
+        let output = choose_output(
+            display.monitor,
+            self.wayland.output_names().len(),
+            self.wayland.primary_output(),
+        );
         let area = self.wayland.output_size(output);
         let mut placement = layer::placement(display, size, slide, area);
         placement.output = output;
@@ -460,6 +458,17 @@ impl Host {
             Ok(()) => log::info!("remembered the place: {:?}", new.display),
             Err(err) => log::error!("cannot remember the place: {err}"),
         }
+    }
+}
+
+/// The output for the monitor setting, by its index among the `count` there
+/// are (`None`: the compositor picks it). A number that does not exist (its
+/// monitor was unplugged) means the `primary` one, as on Windows.
+fn choose_output(monitor: Monitor, count: usize, primary: Option<usize>) -> Option<usize> {
+    match monitor {
+        Monitor::Number(n) => Some(n as usize - 1).filter(|&i| i < count).or(primary),
+        Monitor::Primary => primary,
+        Monitor::Cursor => None,
     }
 }
 
@@ -620,6 +629,16 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_missing_monitor_means_the_primary_one() {
+        assert_eq!(choose_output(Monitor::Number(2), 2, Some(0)), Some(1));
+        assert_eq!(choose_output(Monitor::Number(3), 2, Some(1)), Some(1));
+        assert_eq!(choose_output(Monitor::Primary, 2, Some(1)), Some(1));
+        assert_eq!(choose_output(Monitor::Cursor, 2, Some(1)), None);
+        // Where no output is the primary one, the compositor picks it.
+        assert_eq!(choose_output(Monitor::Number(3), 2, None), None);
+    }
 
     #[test]
     fn ticks_for_what_came_in_or_is_due() {
