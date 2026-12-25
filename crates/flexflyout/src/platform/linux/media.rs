@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Context as _;
 use flexflyout_core::{
@@ -678,6 +678,8 @@ fn send_command(current: &Current, command: Command, track: Option<&NowPlaying>)
 /// repeats its properties does not make it load again.
 struct CoverCache {
     last: Option<(String, Option<Arc<Cover>>)>,
+    /// What [`file_stamp`] told about it when it was read, for a file.
+    stamp: Option<(SystemTime, u64)>,
     /// When the last download ended.
     downloaded: Option<Instant>,
     /// The web address being downloaded, if any.
@@ -691,6 +693,7 @@ impl CoverCache {
     fn new(requests: Sender<Request>) -> Self {
         Self {
             last: None,
+            stamp: None,
             downloaded: None,
             loading: None,
             requests,
@@ -702,8 +705,13 @@ impl CoverCache {
     /// starts a download and gives `None` until [`Self::finish`] has its
     /// result.
     fn get(&mut self, url: &str) -> Option<Arc<Cover>> {
+        // Some players write every track's cover art to the same file, or
+        // name it before it is there.
+        let stamp = file_stamp(url);
         if let Some((known, cover)) = &self.last
             && known == url
+            // One that was read is kept when its file is gone since.
+            && (self.stamp == stamp || (stamp.is_none() && cover.is_some()))
             && !(cover.is_none()
                 && is_web(url)
                 && self
@@ -715,6 +723,7 @@ impl CoverCache {
         if !is_web(url) {
             let cover = load_logged(url);
             self.last = Some((url.to_owned(), cover.clone()));
+            self.stamp = stamp;
             return cover;
         }
         if self.loading.as_deref() != Some(url) {
@@ -741,6 +750,7 @@ impl CoverCache {
         }
         self.loading = None;
         self.last = Some((url, cover));
+        self.stamp = None;
         self.downloaded = Some(Instant::now());
         true
     }
@@ -749,6 +759,13 @@ impl CoverCache {
 /// Whether the cover art is a web address, to be downloaded on the side.
 fn is_web(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// What tells that the file at `url` changed: its modification time and
+/// size (`None` for one that is not there, and for other addresses).
+fn file_stamp(url: &str) -> Option<(SystemTime, u64)> {
+    let metadata = std::fs::metadata(percent_decode(url.strip_prefix("file://")?)).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
 }
 
 /// [`load_cover`], with a failure logged.
@@ -933,6 +950,32 @@ mod tests {
         // The art of a track that has passed meanwhile is not taken.
         assert!(!covers.finish("http://127.0.0.1:9/passed.png".into(), None));
         assert!(covers.get(&address).is_some());
+    }
+
+    #[test]
+    fn cover_art_written_over_the_same_file_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("flexflyout-cover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cover.png");
+        let _ = std::fs::remove_file(&file);
+        let url = format!("file://{}", file.display());
+        let (requests, _received) = channel();
+        let mut covers = CoverCache::new(requests);
+        // Told before the player has written it.
+        assert!(covers.get(&url).is_none());
+        std::fs::write(&file, png(4, 3)).unwrap();
+        let first = covers.get(&url).expect("the cover art");
+        assert_eq!((first.width, first.height), (4, 3));
+        // Unchanged: the same one, not read again.
+        assert!(Arc::ptr_eq(&first, &covers.get(&url).unwrap()));
+        // The next track's, in the same file.
+        std::fs::write(&file, png(50, 60)).unwrap();
+        let second = covers.get(&url).expect("the cover art");
+        assert_eq!((second.width, second.height), (50, 60));
+        // Deleted once it was read: still the track's.
+        std::fs::remove_file(&file).unwrap();
+        assert!(Arc::ptr_eq(&second, &covers.get(&url).unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

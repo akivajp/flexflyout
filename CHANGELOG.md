@@ -23,6 +23,8 @@ include breaking changes).
   the primary one, as on Windows.
 - Linux: **Start at login** works for a program or settings file whose path
   has a `$`, `"`, `\` or backtick in it.
+- Linux: the cover art changes with the track also with players that write it
+  to the same file every time, and shows once a file named early is there.
 
 ## [0.14.0] - 2026-12-24
 
