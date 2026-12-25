@@ -37,6 +37,12 @@ const FILE_CHECK: Duration = Duration::from_secs(1);
 const REPEAT_DELAY: f64 = 0.4;
 const REPEAT_INTERVAL: f64 = 0.05;
 
+/// The sliders and the number fields leave a value alone until the user
+/// changes it here. (By default they bring it into their range and to their
+/// steps as soon as they are shown, which would rewrite values that were
+/// set by hand in the file.)
+const EDITS_ONLY: egui::SliderClamping = egui::SliderClamping::Edits;
+
 /// Width of the column of labels, the same in every section so that the
 /// controls line up down the window (the longest label sets it).
 const LABEL_WIDTH: f32 = 160.0;
@@ -742,6 +748,7 @@ impl SettingsWindow {
                     ui.add(
                         egui::DragValue::new(&mut new_track.hold_ms)
                             .range(0..=600_000)
+                            .clamp_existing_to_range(false)
                             .speed(50.0)
                             .suffix(" ms"),
                     )
@@ -865,6 +872,7 @@ impl SettingsWindow {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::Slider::new(&mut *opacity, 0.0..=1.0)
+                        .clamping(EDITS_ONLY)
                         .step_by(0.01)
                         .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
                         .custom_parser(parse_percent),
@@ -879,6 +887,7 @@ impl SettingsWindow {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::Slider::new(&mut appearance.corner_radius, 0..=MAX_CORNER_RADIUS)
+                        .clamping(EDITS_ONLY)
                         .suffix(" px"),
                 )
                 .labelled_by(label.id);
@@ -898,6 +907,7 @@ impl SettingsWindow {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::Slider::new(&mut appearance.extra_width, 0..=MAX_EXTRA_WIDTH)
+                        .clamping(EDITS_ONLY)
                         .suffix(" px"),
                 )
                 .on_hover_text(fl!(loader, "settings-extra-width-hint"))
@@ -962,6 +972,7 @@ impl SettingsWindow {
                     ui.add(
                         egui::DragValue::new(&mut *value)
                             .range(0..=max)
+                            .clamp_existing_to_range(false)
                             .speed(speed)
                             .suffix(" ms"),
                     )
@@ -1090,6 +1101,7 @@ fn placement_rows(
             ui.add(
                 egui::DragValue::new(&mut *offset)
                     .range(-4000..=4000)
+                    .clamp_existing_to_range(false)
                     .suffix(" px"),
             )
             .labelled_by(label.id);
@@ -1103,6 +1115,7 @@ fn placement_rows(
     ui.horizontal(|ui| {
         ui.add(
             egui::Slider::new(&mut *fields.scale, SCALE_RANGE.0..=SCALE_RANGE.1)
+                .clamping(EDITS_ONLY)
                 .logarithmic(true)
                 .step_by(0.05)
                 .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
@@ -1306,6 +1319,73 @@ fn parse_percent(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A settings window for `file`, without asking the desktop for the
+    /// monitors and the players.
+    fn window(file: &std::path::Path) -> SettingsWindow {
+        let mut window = SettingsWindow {
+            config_file: file.to_owned(),
+            lang: Some("en".to_owned()),
+            loader: crate::i18n::load(Some("en")).unwrap(),
+            config: Config::default(),
+            saved: Config::default(),
+            error: None,
+            problem: None,
+            before_defaults: None,
+            own_accent: flexflyout_core::config::DEFAULT_ACCENT.to_owned(),
+            focused: true,
+            previous: Config::default(),
+            changed_at: Instant::now(),
+            stamp: None,
+            checked_at: Instant::now(),
+            autostart: false,
+            monitors: Vec::new(),
+            players: Vec::new(),
+        };
+        window.read_file();
+        window
+    }
+
+    /// A folder of its own for the test `name`, empty.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("flexflyout-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn opening_the_window_changes_no_setting() {
+        // Written by hand: beyond what the controls offer, or between
+        // their steps.
+        let dir = folder("window-open");
+        let file = dir.join("config.toml");
+        std::fs::write(
+            &file,
+            "[display]\noffset_x = 5000\noffset_y = -4500\nscale = 1.33\nopacity = 0.925\n\
+             [timing]\nhold_ms = 3600000\n\
+             [new_track]\nhold_ms = 700000\nsame_place = false\nscale = 0.77\n",
+        )
+        .unwrap();
+        let mut window = window(&file);
+        assert_eq!(window.error, None);
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            // Tall enough for every section.
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 3000.0),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(input.clone(), |ui| window.contents(ui));
+            // Nothing is painted here.
+            output.textures_delta.clear();
+        }
+        assert_eq!(window.config, window.saved);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_held_button_keeps_its_pace() {

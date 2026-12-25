@@ -13,6 +13,9 @@ include breaking changes).
 - Linux: dragging the position bar to its very end is no longer ignored with
   some tracks.
 - A title with a line break in it shows as one line also while it scrolls.
+- Opening the settings window no longer changes values that were set by hand
+  in the file beyond what the window offers, or between its steps (a scale of
+  1.33 became 1.35, a display time over ten minutes was cut to that).
 
 ## [0.14.0] - 2026-12-24
 
