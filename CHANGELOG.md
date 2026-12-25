@@ -7,6 +7,10 @@ include breaking changes).
 
 ## [Unreleased]
 
+### Fixed
+- The settings file is no longer cut short, and its settings lost, when the
+  flyout and the settings window save at the same moment.
+
 ## [0.14.0] - 2026-12-24
 
 ### Added

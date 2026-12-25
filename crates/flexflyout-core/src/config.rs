@@ -12,6 +12,7 @@
 
 use std::fmt;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use serde::de::{self, Deserializer, Visitor};
@@ -639,14 +640,29 @@ impl Config {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(Error::Write)?;
         }
+        // A name of its own for every write: the flyout and the settings
+        // window may save at the same time, and one must not put the
+        // other's half-written file in place.
+        static WRITES: AtomicU32 = AtomicU32::new(0);
         let mut temporary = path.as_os_str().to_owned();
-        temporary.push(".tmp");
-        std::fs::write(&temporary, text).map_err(Error::Write)?;
-        // The new file keeps the old one's permissions, where they can be set.
-        if let Ok(metadata) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&temporary, metadata.permissions());
-        }
-        std::fs::rename(&temporary, path).map_err(Error::Write)
+        temporary.push(format!(
+            ".{}-{}.tmp",
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ));
+        let written = std::fs::write(&temporary, text).and_then(|()| {
+            // The new file keeps the old one's permissions, where they can
+            // be set.
+            if let Ok(metadata) = std::fs::metadata(path) {
+                let _ = std::fs::set_permissions(&temporary, metadata.permissions());
+            }
+            std::fs::rename(&temporary, path)
+        });
+        written.map_err(|err| {
+            // Nothing else would clean it up.
+            let _ = std::fs::remove_file(&temporary);
+            Error::Write(err)
+        })
     }
 
     /// Brings every value into its range, with a warning for each change.
@@ -1008,6 +1024,41 @@ mod tests {
             Err(Error::Parse(_))
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[display\n");
+    }
+
+    // On Unix, where replacing a file never fails because another program
+    // has it open.
+    #[cfg(unix)]
+    #[test]
+    fn saving_at_the_same_time_never_breaks_the_file() {
+        // The flyout and the settings window, each writing its own value.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        Config::write_default_if_missing(&path).unwrap();
+        let write = |change: fn(&mut Config, i32)| {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let before = Config::default();
+                for i in 1..500 {
+                    let mut after = before.clone();
+                    change(&mut after, i);
+                    after.save(&path, &before).unwrap();
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // Whole: the comments and the last key are there.
+                    assert!(text.starts_with("# FlexFlyout settings."), "{text}");
+                    assert!(text.trim_end().ends_with("scale = 1.0"), "{text}");
+                }
+            })
+        };
+        let writers = [
+            write(|config, i| config.display.offset_x = 24 + i),
+            write(|config, i| config.general.player = "p".repeat(i as usize)),
+        ];
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        // Nothing is left over.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
