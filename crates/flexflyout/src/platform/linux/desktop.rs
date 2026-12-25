@@ -136,10 +136,13 @@ fn quote(argument: &str) -> String {
     let mut quoted = String::from("\"");
     for c in argument.chars() {
         // Characters with a meaning inside quotes are escaped; % starts a
-        // field code and is doubled.
+        // field code and is doubled. A backslash in the file stands for
+        // itself only when it is doubled: readers undo that first, and some
+        // (GLib) reject the whole key over a lone one.
         match c {
-            '"' | '`' | '$' | '\\' => {
-                quoted.push('\\');
+            '\\' => quoted.push_str(r"\\\\"),
+            '"' | '`' | '$' => {
+                quoted.push_str(r"\\");
                 quoted.push(c);
             }
             '%' => quoted.push_str("%%"),
@@ -204,7 +207,10 @@ mod tests {
     #[test]
     fn exec_arguments_are_quoted() {
         assert_eq!(quote("/opt/flexflyout"), "\"/opt/flexflyout\"");
-        assert_eq!(quote("/home/a b/c\"d"), "\"/home/a b/c\\\"d\"");
+        // Escaped for the quotes, and the escape once more for the file.
+        assert_eq!(quote("/home/a b/c\"d"), r#""/home/a b/c\\"d""#);
+        assert_eq!(quote("/home/a$b"), r#""/home/a\\$b""#);
+        assert_eq!(quote(r"/home/a\b"), r#""/home/a\\\\b""#);
         assert_eq!(quote("/x/100%"), "\"/x/100%%\"");
     }
 }

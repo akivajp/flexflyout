@@ -21,6 +21,8 @@ include breaking changes).
   moment.
 - Linux (KDE Plasma): with the chosen monitor unplugged, the flyout shows on
   the primary one, as on Windows.
+- Linux: **Start at login** works for a program or settings file whose path
+  has a `$`, `"`, `\` or backtick in it.
 
 ## [0.14.0] - 2026-12-24
 
