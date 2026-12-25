@@ -16,6 +16,9 @@ include breaking changes).
 - Opening the settings window no longer changes values that were set by hand
   in the file beyond what the window offers, or between its steps (a scale of
   1.33 became 1.35, a display time over ten minutes was cut to that).
+- The settings window takes in a change made elsewhere at the same time (the
+  flyout dragged, say), and reads a file again that another program held for a
+  moment.
 
 ## [0.14.0] - 2026-12-24
 

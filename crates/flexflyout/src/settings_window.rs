@@ -192,11 +192,32 @@ impl SettingsWindow {
                 self.error = None;
             }
             Err(err) => {
-                log::error!("{}: {err}", self.config_file.display());
-                self.error = Some(err.to_string());
+                // Another program may hold it for a moment (a virus scanner,
+                // a sync tool), which leaves no trace in its time: tried
+                // again. A mistake in it stays until it is saved again.
+                if matches!(err, flexflyout_core::config::Error::Io(_)) {
+                    self.stamp = None;
+                }
+                let error = err.to_string();
+                if self.error.as_ref() != Some(&error) {
+                    log::error!("{}: {error}", self.config_file.display());
+                }
+                self.error = Some(error);
             }
         }
         self.reload_language();
+    }
+
+    /// Reads the settings again if the file was changed elsewhere (or could
+    /// not be read before).
+    fn read_if_changed(&mut self) {
+        if modified(&self.config_file) != self.stamp {
+            // A file that stays unreadable is tried again and again.
+            if self.error.is_none() {
+                log::info!("the settings file changed elsewhere; reading it again");
+            }
+            self.read_file();
+        }
     }
 
     /// Loads the texts in the language of the settings (unless the command
@@ -236,22 +257,26 @@ impl SettingsWindow {
             }
         } else if now.duration_since(self.checked_at) >= FILE_CHECK {
             self.checked_at = now;
-            if modified(&self.config_file) != self.stamp {
-                log::info!("the settings file changed elsewhere; reading it again");
-                self.read_file();
-            }
+            self.read_if_changed();
         }
         ctx.request_repaint_after(FILE_CHECK);
     }
 
     /// Writes the values changed in the window to the file.
     fn write_file(&mut self) {
+        // Changed elsewhere since it was last read (the flyout was dragged,
+        // say): only the values changed here are written, and the others
+        // are taken over into the window.
+        let elsewhere = modified(&self.config_file) != self.stamp;
         match self.config.save(&self.config_file, &self.saved) {
             Ok(()) => {
                 log::info!("settings written: {:?}", self.config);
                 self.saved = self.config.clone();
                 self.stamp = modified(&self.config_file);
                 self.problem = None;
+                if elsewhere {
+                    self.read_file();
+                }
             }
             Err(err) => {
                 log::error!("{}: {err}", self.config_file.display());
@@ -528,9 +553,7 @@ impl SettingsWindow {
                 });
                 // Read it again once it has been fixed.
                 ui.ctx().request_repaint_after(FILE_CHECK);
-                if modified(&self.config_file) != self.stamp {
-                    self.read_file();
-                }
+                self.read_if_changed();
                 return;
             }
             ui.label(fl!(self.loader, "settings-note"));
@@ -1384,6 +1407,51 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(window.config, window.saved);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_edit_made_elsewhere_during_a_change_is_read_too() {
+        let dir = folder("window-elsewhere");
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "[display]\noffset_x = 10\noffset_y = 10\n").unwrap();
+        let mut window = window(&file);
+        // The flyout is dragged (or the file edited) while a change made in
+        // the window waits to be written.
+        window.config.display.offset_x = 20;
+        std::fs::write(&file, "[display]\noffset_x = 10\noffset_y = 30\n").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(2);
+        let opened = std::fs::File::options().write(true).open(&file).unwrap();
+        opened.set_modified(later).unwrap();
+        drop(opened);
+        window.write_file();
+        let written = Config::load(&file).unwrap().config;
+        assert_eq!(
+            (written.display.offset_x, written.display.offset_y),
+            (20, 30)
+        );
+        assert_eq!(window.config, written);
+        assert_eq!(window.saved, written);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_for_a_moment_is_read_again() {
+        let dir = folder("window-unreadable");
+        let file = dir.join("config.toml");
+        // Not text: reading fails, as while another program holds the file.
+        std::fs::write(&file, b"\xff\xfe").unwrap();
+        let time = modified(&file).unwrap();
+        let mut window = window(&file);
+        assert!(window.error.is_some());
+        // Readable again, and unchanged as far as its time tells.
+        std::fs::write(&file, "[timing]\nhold_ms = 1234\n").unwrap();
+        let opened = std::fs::File::options().write(true).open(&file).unwrap();
+        opened.set_modified(time).unwrap();
+        drop(opened);
+        window.read_if_changed();
+        assert_eq!(window.error, None);
+        assert_eq!(window.config.timing.hold_ms, 1234);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
