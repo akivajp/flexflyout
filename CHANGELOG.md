@@ -28,6 +28,8 @@ include breaking changes).
 - Linux: a title with a `&` or a `<` in it shows as it is in the tray icon's
   tooltip (Plasma took `<b>` for formatting; Xfce and Waybar showed no
   tooltip).
+- Linux: a player that does not tell its name yet as it starts is asked again,
+  instead of being listed by its ID for as long as it runs.
 
 ## [0.14.0] - 2026-12-24
 

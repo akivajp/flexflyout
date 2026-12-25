@@ -52,6 +52,12 @@ const MAX_COVER_BYTES: u64 = 16 * 1024 * 1024;
 /// keeps its place on the bus, and must not hold up the others.
 const ANSWER: Duration = Duration::from_secs(1);
 
+/// When to ask a player for its name again that did not tell it (one that
+/// just started may not answer yet), and how many times to ask in all: some
+/// have none to tell.
+const NAME_RETRY: Duration = Duration::from_secs(2);
+const NAME_TRIES: u32 = 5;
+
 /// The prefix of the players' bus names.
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -194,7 +200,7 @@ fn run(
     // Whether each player (by its unique name) was playing when it last
     // changed something, and the names the players give themselves.
     let mut was_playing: HashMap<String, bool> = HashMap::new();
-    let mut names = HashMap::new();
+    let mut names = Names::default();
     let mut changes = Changes::default();
     let mut current = pick(&connection, None, None, choice.as_deref());
     let mut track = current.as_ref().and_then(|c| read_track(c, &mut covers));
@@ -207,7 +213,16 @@ fn run(
     players_sink(listed.0.clone(), listed.1.clone());
 
     loop {
-        let Ok(first) = received.recv() else {
+        let first = match names.next_try() {
+            // A player has not told its name yet: the list is made again.
+            Some(at) => match received.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Err(RecvTimeoutError::Timeout) => Ok(Request::Players),
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Ok(request) => Ok(request),
+            },
+            None => received.recv(),
+        };
+        let Ok(first) = first else {
             return Ok(());
         };
         let since = Instant::now();
@@ -425,38 +440,85 @@ fn bus_names(connection: &Connection) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The names the players give themselves, by their bus names.
+#[derive(Default)]
+struct Names(HashMap<String, Name>);
+
+/// What a player was found to call itself.
+struct Name {
+    /// `None` while it has not told.
+    told: Option<String>,
+    /// How many times it was asked, and when to ask it again.
+    tries: u32,
+    again: Instant,
+}
+
+impl Names {
+    /// The name of the player at the bus name `player`, which `ask` asks it
+    /// for: until it tells, at most [`NAME_TRIES`] times and not before
+    /// [`NAME_RETRY`] has passed (each time may take as long as [`ANSWER`]).
+    fn get(
+        &mut self,
+        player: &str,
+        now: Instant,
+        ask: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let name = self.0.entry(player.to_owned()).or_insert(Name {
+            told: None,
+            tries: 0,
+            again: now,
+        });
+        if name.told.is_none() && name.tries < NAME_TRIES && now >= name.again {
+            name.told = ask();
+            name.tries += 1;
+            name.again = now + NAME_RETRY;
+        }
+        name.told.clone()
+    }
+
+    /// When to ask a player again that has not told its name, if any.
+    fn next_try(&self) -> Option<Instant> {
+        self.0
+            .values()
+            .filter(|name| name.told.is_none() && name.tries < NAME_TRIES)
+            .map(|name| name.again)
+            .min()
+    }
+}
+
+/// Asks the player at the bus name `name` what it calls itself.
+fn identity(connection: &Connection, name: &str) -> Option<String> {
+    zbus::blocking::proxy::Builder::<Proxy<'_>>::new(connection)
+        .destination(name.to_owned())
+        .and_then(|builder| builder.path(PATH))
+        .and_then(|builder| builder.interface("org.mpris.MediaPlayer2"))
+        .and_then(|builder| builder.cache_properties(CacheProperties::No).build())
+        .and_then(|proxy| proxy.get_property::<String>("Identity"))
+        .ok()
+        .filter(|identity| !identity.trim().is_empty())
+}
+
 /// The players there are (one per ID), with the names they give
-/// themselves (their `Identity`), asked for once per bus name and kept in
-/// `known`. Of several with one ID, the `current` one gives the name.
+/// themselves (their `Identity`, kept in `known`), or else their IDs. Of
+/// several with one ID, the `current` one gives the name.
 fn list_players(
     connection: &Connection,
-    known: &mut HashMap<String, String>,
+    known: &mut Names,
     current: Option<&Current>,
     choice: Option<&str>,
 ) -> Vec<Player> {
     let mut players: Vec<Player> = Vec::new();
     let mut names = player_names(connection, choice);
     names.sort_by_key(|name| current.is_none_or(|current| current.name != *name));
-    known.retain(|name, _| names.contains(name));
+    known.0.retain(|name, _| names.contains(name));
     for name in names {
         let id = player_id(&name).to_owned();
         if players.iter().any(|player| player.id == id) {
             continue;
         }
         let name = known
-            .entry(name)
-            .or_insert_with_key(|name| {
-                zbus::blocking::proxy::Builder::<Proxy<'_>>::new(connection)
-                    .destination(name.clone())
-                    .and_then(|builder| builder.path(PATH))
-                    .and_then(|builder| builder.interface("org.mpris.MediaPlayer2"))
-                    .and_then(|builder| builder.cache_properties(CacheProperties::No).build())
-                    .and_then(|proxy| proxy.get_property::<String>("Identity"))
-                    .ok()
-                    .filter(|identity| !identity.trim().is_empty())
-                    .unwrap_or_else(|| id.clone())
-            })
-            .clone();
+            .get(&name, Instant::now(), || identity(connection, &name))
+            .unwrap_or_else(|| id.clone());
         players.push(Player { id, name });
     }
     // In a steady order: the bus lists names in no particular one.
@@ -468,7 +530,7 @@ fn list_players(
 /// (the settings window).
 pub fn list() -> Vec<Player> {
     match connect() {
-        Ok(connection) => list_players(&connection, &mut HashMap::new(), None, None),
+        Ok(connection) => list_players(&connection, &mut Names::default(), None, None),
         Err(err) => {
             log::warn!("cannot list the players: {err}");
             Vec::new()
@@ -895,6 +957,31 @@ mod tests {
             Some(&b"hello!!"[..])
         );
         assert_eq!(base64_decode("a*b"), None);
+    }
+
+    #[test]
+    fn a_player_is_asked_for_its_name_until_it_tells() {
+        let start = Instant::now();
+        let mut names = Names::default();
+        assert_eq!(names.next_try(), None);
+        // It just started and does not answer yet: not asked again at once.
+        assert_eq!(names.get("a", start, || None), None);
+        assert_eq!(names.get("a", start, || panic!("too early")), None);
+        assert_eq!(names.next_try(), Some(start + NAME_RETRY));
+        let later = start + NAME_RETRY;
+        let told = Some("Player".to_owned());
+        assert_eq!(names.get("a", later, || Some("Player".to_owned())), told);
+        assert_eq!(names.next_try(), None);
+        let much_later = later + 10 * NAME_RETRY;
+        assert_eq!(names.get("a", much_later, || panic!("known")), told);
+
+        // One that never tells is left alone after a while.
+        for i in 0..NAME_TRIES {
+            assert!(names.next_try().is_some() || i == 0);
+            assert_eq!(names.get("b", start + i * NAME_RETRY, || None), None);
+        }
+        assert_eq!(names.next_try(), None);
+        assert_eq!(names.get("b", much_later, || panic!("given up")), None);
     }
 
     /// Serves `body` as an image on a local port to every request, and
