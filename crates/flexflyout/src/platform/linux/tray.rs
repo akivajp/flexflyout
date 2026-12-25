@@ -95,6 +95,24 @@ pub fn offer_update(release: &Release) {
     }
 }
 
+/// `text` for the tooltip's description, which panels read as markup: a
+/// title such as "<b>" would be taken for a tag, and one with a "&" leaves
+/// the tooltip out altogether on Xfce and Waybar (Pango finds a mistake).
+///
+/// Plasma has Qt guess whether it is markup, and entities alone do not
+/// convince it ("Tom &amp; Jerry" would show as that): a tag around them
+/// does, one that changes nothing in either.
+fn markup(text: &str) -> String {
+    if !text.contains(['&', '<']) {
+        return text.to_owned();
+    }
+    let text = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!("<span>{text}</span>")
+}
+
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
         "flexflyout".into()
@@ -111,7 +129,7 @@ impl ksni::Tray for Tray {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: "FlexFlyout".into(),
-            description: self.playing.clone().unwrap_or_default(),
+            description: self.playing.as_deref().map(markup).unwrap_or_default(),
             ..Default::default()
         }
     }
@@ -208,4 +226,19 @@ fn icon() -> Vec<ksni::Icon> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_is_no_markup_in_the_tooltip() {
+        assert_eq!(markup("Song – Artist"), "Song – Artist");
+        assert_eq!(
+            markup("Tom & Jerry – <b>"),
+            "<span>Tom &amp; Jerry – &lt;b&gt;</span>"
+        );
+        assert_eq!(markup("&lt;"), "<span>&amp;lt;</span>");
+    }
 }

@@ -25,6 +25,9 @@ include breaking changes).
   has a `$`, `"`, `\` or backtick in it.
 - Linux: the cover art changes with the track also with players that write it
   to the same file every time, and shows once a file named early is there.
+- Linux: a title with a `&` or a `<` in it shows as it is in the tray icon's
+  tooltip (Plasma took `<b>` for formatting; Xfce and Waybar showed no
+  tooltip).
 
 ## [0.14.0] - 2026-12-24
 
