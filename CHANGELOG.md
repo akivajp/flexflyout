@@ -10,6 +10,8 @@ include breaking changes).
 ### Fixed
 - The settings file is no longer cut short, and its settings lost, when the
   flyout and the settings window save at the same moment.
+- Linux: dragging the position bar to its very end is no longer ignored with
+  some tracks.
 
 ## [0.14.0] - 2026-12-24
 

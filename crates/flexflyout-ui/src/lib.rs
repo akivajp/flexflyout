@@ -617,12 +617,14 @@ pub fn draw(ui: &mut Ui, view: &FlyoutView<'_>) -> Option<Command> {
         let (response, shown) = slider(ui, bar, value, &labels.position, timeline.seekable);
         on_control |= response.hovered();
         paint_bar(&painter, bar, shown, colors.accent, &colors, &response);
+        // Never past the end, not even by the rounding of an `f32`: players
+        // ignore such a seek.
+        let played = Duration::from_secs_f32(shown * length).min(timeline.length);
         // Seek once the button is released: players stutter when asked to
         // seek on every frame of a drag.
         if response.clicked() || response.drag_stopped() {
-            command = Some(Command::Seek(Duration::from_secs_f32(shown * length)));
+            command = Some(Command::Seek(played));
         }
-        let played = Duration::from_secs_f32(shown * length);
         painter.text(
             pos2(left, y),
             Align2::LEFT_CENTER,
@@ -1892,6 +1894,31 @@ mod tests {
             assert!(rect("Volume").width() > last);
             last = rect("Volume").width();
         }
+    }
+
+    #[test]
+    fn dragging_to_the_end_seeks_within_the_track() {
+        let now = Instant::now();
+        let labels = labels();
+        // As an `f32` in seconds, this length is a little longer.
+        let length = Duration::from_micros(245_333_340);
+        assert!(Duration::from_secs_f32(length.as_secs_f32()) > length);
+        let mut track = track(now);
+        if let Some(timeline) = &mut track.timeline {
+            timeline.length = length;
+        }
+        let mut harness = harness(&track, &labels, now);
+        let rect = harness.get_by_label("Position").rect();
+        harness.hover_at(rect.center());
+        harness.drag_at(rect.center());
+        harness.run();
+        let end = pos2(rect.right() + 20.0, rect.center().y);
+        harness.hover_at(end);
+        harness.run();
+        harness.drop_at(end);
+        harness.run();
+        // MPRIS players ignore a position past the end.
+        assert_eq!(harness.state().last(), Some(&Command::Seek(length)));
     }
 
     #[test]
