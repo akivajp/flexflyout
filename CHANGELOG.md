@@ -33,6 +33,9 @@ include breaking changes).
 - The player chosen on the flyout and the place it was dragged to are saved
   also when another program (a virus scanner, a sync tool) holds the settings
   file at that moment: writing it is tried again for up to a minute.
+- A power cut right after a change of the settings no longer risks an empty
+  settings file: it is on the disk before it replaces the old one. The
+  settings window does not wait for that.
 
 ## [0.14.0] - 2026-12-24
 

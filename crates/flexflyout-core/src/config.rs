@@ -623,6 +623,9 @@ impl Config {
     /// commented defaults if there is none. The file is replaced in one
     /// step, so that a reader never sees half of it. A symbolic link (to a
     /// folder of dotfiles, say) stays one: the file it leads to is replaced.
+    ///
+    /// Waits until the new contents are on the disk, which may take a while:
+    /// not for a thread that draws.
     pub fn save(&self, path: &Path, before: &Config) -> Result<(), Error> {
         // Fails for a file that does not exist yet: then it is made here.
         // (Only for a link: Windows would turn any path into its \\?\ form.)
@@ -650,7 +653,15 @@ impl Config {
             std::process::id(),
             WRITES.fetch_add(1, Ordering::Relaxed)
         ));
-        let written = std::fs::write(&temporary, text).and_then(|()| {
+        let write = || {
+            use std::io::Write as _;
+            let mut file = std::fs::File::create(&temporary)?;
+            file.write_all(text.as_bytes())?;
+            // On the disk before it takes the old one's place: after a power
+            // cut, the name could otherwise lead to an empty file.
+            file.sync_all()
+        };
+        let written = write().and_then(|()| {
             // The new file keeps the old one's permissions, where they can
             // be set.
             if let Ok(metadata) = std::fs::metadata(path) {

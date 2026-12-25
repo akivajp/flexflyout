@@ -13,6 +13,7 @@
 
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
@@ -117,6 +118,18 @@ fn set_style(ctx: &egui::Context) {
     }
 }
 
+/// The outcome of writing the settings: the file's modification time after.
+type Written = Result<Option<SystemTime>, flexflyout_core::config::Error>;
+
+/// Settings being written on a thread of its own.
+struct Writing {
+    /// The settings written.
+    config: Config,
+    /// Whether the file had been changed elsewhere before.
+    elsewhere: bool,
+    outcome: Receiver<Written>,
+}
+
 /// State of the settings window.
 struct SettingsWindow {
     config_file: PathBuf,
@@ -148,6 +161,8 @@ struct SettingsWindow {
     /// edits made elsewhere.
     stamp: Option<SystemTime>,
     checked_at: Instant,
+    /// The write under way, if any.
+    writing: Option<Writing>,
     /// Whether FlexFlyout starts with Windows.
     autostart: bool,
     /// The monitors, listed when the window opened.
@@ -173,6 +188,7 @@ impl SettingsWindow {
             changed_at: Instant::now(),
             stamp: None,
             checked_at: Instant::now(),
+            writing: None,
             autostart: os::autostart_enabled(),
             monitors: os::monitors(),
             players: os::players(),
@@ -247,11 +263,25 @@ impl SettingsWindow {
             self.previous = self.config.clone();
             self.changed_at = now;
         }
+        if let Some(writing) = self.writing.take() {
+            match writing.outcome.try_recv() {
+                Ok(outcome) => self.wrote(&writing.config, writing.elsewhere, outcome),
+                Err(TryRecvError::Empty) => {
+                    // The thread asks for a frame when it is done.
+                    self.writing = Some(writing);
+                    return;
+                }
+                // Tried again below.
+                Err(TryRecvError::Disconnected) => {
+                    log::error!("the thread writing the settings ended early");
+                }
+            }
+        }
         let pending = self.config != self.saved;
         let held = ctx.input(|input| input.pointer.any_down());
         if pending {
             if !held && now.duration_since(self.changed_at) >= SAVE_DELAY {
-                self.write_file();
+                self.start_writing(ctx);
             } else {
                 ctx.request_repaint_after(SAVE_DELAY);
             }
@@ -262,20 +292,71 @@ impl SettingsWindow {
         ctx.request_repaint_after(FILE_CHECK);
     }
 
-    /// Writes the values changed in the window to the file.
-    fn write_file(&mut self) {
-        // Changed elsewhere since it was last read (the flyout was dragged,
-        // say): only the values changed here are written, and the others
-        // are taken over into the window.
+    /// Starts writing the values changed in the window to the file, on a
+    /// thread of its own: the window must not stand still until they are on
+    /// the disk.
+    fn start_writing(&mut self, ctx: &egui::Context) {
         let elsewhere = modified(&self.config_file) != self.stamp;
-        match self.config.save(&self.config_file, &self.saved) {
-            Ok(()) => {
-                log::info!("settings written: {:?}", self.config);
-                self.saved = self.config.clone();
-                self.stamp = modified(&self.config_file);
+        let (done, outcome) = channel();
+        let (config, saved) = (self.config.clone(), self.saved.clone());
+        let (path, ctx) = (self.config_file.clone(), ctx.clone());
+        let spawned = std::thread::Builder::new()
+            .name("settings-save".to_owned())
+            .spawn(move || {
+                let _ = done.send(config.save(&path, &saved).map(|()| modified(&path)));
+                ctx.request_repaint();
+            });
+        match spawned {
+            Ok(_) => {
+                self.writing = Some(Writing {
+                    config: self.config.clone(),
+                    elsewhere,
+                    outcome,
+                });
+            }
+            Err(err) => {
+                log::warn!("cannot start a thread to write the settings: {err}");
+                self.write_file();
+            }
+        }
+    }
+
+    /// Writes the values changed in the window to the file and waits for it
+    /// (before the file is opened in an editor, or the window closes).
+    fn write_file(&mut self) {
+        if let Some(writing) = self.writing.take()
+            && let Ok(outcome) = writing.outcome.recv()
+        {
+            self.wrote(&writing.config, writing.elsewhere, outcome);
+        }
+        if self.config == self.saved {
+            return;
+        }
+        let elsewhere = modified(&self.config_file) != self.stamp;
+        let config = self.config.clone();
+        let outcome = config
+            .save(&self.config_file, &self.saved)
+            .map(|()| modified(&self.config_file));
+        self.wrote(&config, elsewhere, outcome);
+    }
+
+    /// Takes in the outcome of writing `config`. `elsewhere`: the file had
+    /// been changed elsewhere before.
+    fn wrote(&mut self, config: &Config, elsewhere: bool, outcome: Written) {
+        match outcome {
+            Ok(stamp) => {
+                log::info!("settings written: {config:?}");
+                self.saved = config.clone();
+                self.stamp = stamp;
                 self.problem = None;
-                if elsewhere {
+                // Changed elsewhere since it was last read (the flyout was
+                // dragged, say): only the values changed here were written,
+                // and the others are taken over into the window. Not over a
+                // change made here meanwhile: that is written first.
+                if elsewhere && self.config == self.saved {
                     self.read_file();
+                } else if elsewhere {
+                    self.stamp = None;
                 }
             }
             Err(err) => {
@@ -520,7 +601,7 @@ impl eframe::App for SettingsWindow {
 
     /// Writes a change made just before the window was closed.
     fn on_exit(&mut self) {
-        if self.error.is_none() && self.config != self.saved {
+        if self.error.is_none() {
             self.write_file();
         }
     }
@@ -569,9 +650,7 @@ impl SettingsWindow {
             ui.horizontal(|ui| {
                 if ui.button(fl!(self.loader, "settings-open-file")).clicked() {
                     // Write pending changes first, so that the file shows them.
-                    if self.config != self.saved {
-                        self.write_file();
-                    }
+                    self.write_file();
                     os::open_in_editor(&self.config_file);
                 }
                 if ui.button(fl!(self.loader, "settings-defaults")).clicked() {
@@ -1361,6 +1440,7 @@ mod tests {
             changed_at: Instant::now(),
             stamp: None,
             checked_at: Instant::now(),
+            writing: None,
             autostart: false,
             monitors: Vec::new(),
             players: Vec::new(),
@@ -1429,6 +1509,34 @@ mod tests {
         assert_eq!(
             (written.display.offset_x, written.display.offset_y),
             (20, 30)
+        );
+        assert_eq!(window.config, written);
+        assert_eq!(window.saved, written);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_made_while_writing_is_kept_and_written_next() {
+        let dir = folder("window-writing");
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "[display]\noffset_x = 10\noffset_y = 10\n").unwrap();
+        let mut window = window(&file);
+        let ctx = egui::Context::default();
+        window.config.display.offset_x = 20;
+        // The flyout was dragged meanwhile, and more is changed in the
+        // window before the first change is on the disk.
+        window.stamp = None;
+        std::fs::write(&file, "[display]\noffset_x = 10\noffset_y = 30\n").unwrap();
+        window.start_writing(&ctx);
+        assert!(window.writing.is_some());
+        window.config.display.offset_x = 21;
+        // As when the window is closed right then.
+        window.write_file();
+        assert!(window.writing.is_none());
+        let written = Config::load(&file).unwrap().config;
+        assert_eq!(
+            (written.display.offset_x, written.display.offset_y),
+            (21, 30)
         );
         assert_eq!(window.config, written);
         assert_eq!(window.saved, written);
