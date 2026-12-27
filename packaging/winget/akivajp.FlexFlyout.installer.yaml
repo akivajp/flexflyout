@@ -1,24 +1,24 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
 
 PackageIdentifier: akivajp.FlexFlyout
-PackageVersion: 0.14.0
+PackageVersion: 0.14.1
 InstallerType: zip
 NestedInstallerType: portable
 Commands:
 - flexflyout
-ReleaseDate: 2026-12-24
+ReleaseDate: 2026-12-27
 Installers:
 - Architecture: x64
   NestedInstallerFiles:
-  - RelativeFilePath: flexflyout-v0.14.0-x86_64-pc-windows-msvc\flexflyout.exe
+  - RelativeFilePath: flexflyout-v0.14.1-x86_64-pc-windows-msvc\flexflyout.exe
     PortableCommandAlias: flexflyout
-  InstallerUrl: https://github.com/akivajp/flexflyout/releases/download/v0.14.0/flexflyout-v0.14.0-x86_64-pc-windows-msvc.zip
-  InstallerSha256: 56EB313A045017246EE17B45ED0FCA7D93AEF743C459B0855E5C02D6BCC8F235
+  InstallerUrl: https://github.com/akivajp/flexflyout/releases/download/v0.14.1/flexflyout-v0.14.1-x86_64-pc-windows-msvc.zip
+  InstallerSha256: E358BF2BEE844CCB3651EC4F0296720F10D6263150D6D03DA7AF9E0F7B305BD7
 - Architecture: arm64
   NestedInstallerFiles:
-  - RelativeFilePath: flexflyout-v0.14.0-aarch64-pc-windows-msvc\flexflyout.exe
+  - RelativeFilePath: flexflyout-v0.14.1-aarch64-pc-windows-msvc\flexflyout.exe
     PortableCommandAlias: flexflyout
-  InstallerUrl: https://github.com/akivajp/flexflyout/releases/download/v0.14.0/flexflyout-v0.14.0-aarch64-pc-windows-msvc.zip
-  InstallerSha256: B627001092D1A1777DA6E1317D04BB169DBCE8802B8EECFD964C3190DBC75B9F
+  InstallerUrl: https://github.com/akivajp/flexflyout/releases/download/v0.14.1/flexflyout-v0.14.1-aarch64-pc-windows-msvc.zip
+  InstallerSha256: 1F94B26C471DE603263866961AFBFD2C11E33BA72C1753C06E85229EE45FE1D3
 ManifestType: installer
 ManifestVersion: 1.12.0
