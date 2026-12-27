@@ -28,7 +28,7 @@ FlexFlyout lives in the notification area, and its settings window shows each ch
 
 FlexFlyout is free and open source (MIT or Apache 2.0): https://github.com/akivajp/flexflyout'''
 # "What's new in this version": rewrite for each release.
-release_notes = 'Titles that are too long scroll under the mouse pointer, and the flyout can be made wider. The settings window picks the position on a picture of the screen. Screen readers are supported. FlexFlyout no longer ends when the graphics driver is updated, and keeps its place and size when the display scaling changes. Also, other fixes.'
+release_notes = 'Fixes for the settings: they are no longer cut short or lost when the flyout and the settings window save at the same moment or the power fails, and opening the settings window no longer changes values that were set by hand. A title with a line break in it shows as one line also while it scrolls.'
 features = [
   "Shows the playing track, playback controls and the volume when you change the volume or press a media key",
   "A small panel for each new track",
